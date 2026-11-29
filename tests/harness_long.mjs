@@ -17,20 +17,21 @@ const mk = (id) => {
 const shown = [];
 const el = (id) => els[id] ??= mk(id);
 let fails = 0;
+const fa = (x) => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ok = (cond, msg) => { console.log((cond ? "ok   " : "FAIL ") + msg); if (!cond) fails++; };
 
 // ---- fake Gemini
 const textCalls = [], ttsCalls = [];
 let phase = 1;
 const rate = 24000;
-function speechPcm(words, { truncated } = {}) {
+function speechPcm(words, { truncated, seed = 0 } = {}) {
   // 200 wpm of "speech" (tone bursts), a 0.6 s pause every 12 words, 0.7 s silence before and 1.2 s after
   const secs = truncated ? 2 : words / 200 * 60, pauses = truncated ? 0 : Math.floor(words / 12);
   const total = Math.round((0.7 + secs + pauses * 0.6 + 1.2) * rate), x = new Int16Array(total);
   let o = Math.round(0.7 * rate); const chunk = secs / (pauses + 1);
   for (let k = 0; k <= pauses; k++) {
     const n = Math.round(chunk * rate);
-    for (let i = 0; i < n; i++) x[o + i] = Math.round(9000 * Math.sin(i * 0.06) * (0.6 + 0.4 * Math.sin(i * 0.0011)));
+    for (let i = 0; i < n; i++) x[o + i] = Math.round((9000 + seed * 13) * Math.sin(i * 0.06) * (0.6 + 0.4 * Math.sin(i * 0.0011)));
     o += n + Math.round(0.6 * rate);
   }
   return Buffer.from(x.buffer).toString("base64");
@@ -49,7 +50,7 @@ const fakeFetch = async (url, opt = {}) => {
     if (phase === 1 && name === "6") return { ok: false, status: 503, text: async () => "overloaded" };
     const n = ttsCalls.filter(c => c === `${phase}:${name}`).length;
     const truncated = phase === 1 && name === "4" && n === 1;
-    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ inlineData: { data: speechPcm(ctx.__api.wordsIn(txt), { truncated }) } }] } }] }) };
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ inlineData: { data: speechPcm(ctx.__api.wordsIn(txt), { truncated, seed: Number(name) || 0 }) } }] } }] }) };
   }
   const prompt = body.contents[0].parts[0].text;
   const sk = prompt.split("<<<\n")[1].split("\n>>>")[0];
@@ -80,7 +81,8 @@ const names = [...el("out").value.matchAll(/^=== (.*)$/gm)].map(m => m[1]);
 console.log("parts:", names.join(" "));
 ok(names.length >= 7 && names.join(",") === names.map((_, i) => String(i + 1)).join(","), `parts named 1..${names.length}`);
 const words = api.check("", el("out").value).parts.map(p => api.wordsIn(p.blocks.map(b => b.text.join(" ")).join(" ")));
-ok(words.every(w => w <= 290 && w >= 109), `every part 45 s .. 2 min at 145 wpm (words: ${words.join(" ")})`);
+// finished files run at about 116 wpm overall (150 wpm without pauses): parts of 45 s .. 2 min
+ok(words.every(w => w <= 2 * 116.25 && w >= 0.75 * 116.25), `every part 45 s .. 2 min at ~116 wpm overall (words: ${words.join(" ")})`);
 ok(api.check("", el("out").value).parts.every(p => /[.!?…"”]$/.test(p.blocks.at(-1).text.at(-1))), "every part ends at a sentence end");
 ok(textCalls.every(c => c.parts === 1), `one part per style request (${textCalls.length} requests)`);
 ok(/previous part ended with the style "calm narrator, slow pace, quietly tense"/.test(textCalls.find(c => c.name === "3").context), "part 3 is told the style part 2 ended with");
@@ -89,8 +91,8 @@ ok(textCalls.filter(c => c.name === "3").length === 5, "part 3: 5 attempts, then
 const r1 = api.check("", el("out").value);
 ok(r1.pending.join() === "3" && r1.errors.length === 0, `only part 3 is NOT READY, no errors (pending: ${r1.pending})`);
 ok(!/بدون اینترنت\)/.test(el("convStatus").textContent), "no automatic offline version");
-ok(shown.some(t => /^بخش ۳ از ۱۰ \(3\): در حال نوشتن style\nتلاش ۲ از ۵/.test(t)), "progress: «بخش ۳ از ۱۰ (3): در حال نوشتن style» + attempt line");
-ok(shown.some(t => /^بخش ۱ از ۹ \(1\.wav\): در حال ساخت صدا\n/.test(t)), "progress: «بخش ۱ از ۹ (1.wav): در حال ساخت صدا»");
+ok(shown.some(t => t.startsWith(`بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style\nتلاش ۲ از ۵`)), `progress: «بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style» + attempt line`);
+ok(shown.some(t => t.startsWith(`بخش ۱ از ${fa(names.length - 1)} (1.wav): در حال ساخت صدا\n`)), `progress: «بخش ۱ از ${fa(names.length - 1)} (1.wav): در حال ساخت صدا»`);
 // audio started automatically, part 3 skipped, part 6 failed (503) but the rest went on
 ok(!ttsCalls.includes("1:3"), "no audio for the part without styles");
 ok(ttsCalls.filter(c => c === "1:6").length === 5 && ttsCalls.includes("1:7"), "audio: part 6 failed after 5 attempts and the next parts were still made");
@@ -116,7 +118,9 @@ ok(ttsCalls.filter(c => c.startsWith("2:")).join() === "2:3" && api.audio["3"], 
 const t2 = ttsCalls.length;
 await api.makeAudio(["6"], true);
 ok(ttsCalls.slice(t2).join() === "2:6" && api.audio["6"] && !api.audioFail["6"], "audio retry makes only part 6");
-ok(/۱۰ سالم/.test(el("summary").innerHTML) && !/<tr class="fail">/.test(el("summary").innerHTML), "summary after retries: 10 healthy, no failures left");
+ok(el("summary").innerHTML.includes(`${fa(names.length)} سالم`) && !/<tr class="fail">/.test(el("summary").innerHTML), `summary after retries: ${names.length} healthy, no failures left`);
+const est = Object.entries(api.audio).map(([n, a]) => a.seconds / (a.words / 116.25 * 60));
+ok(Object.values(api.audio).every(a => a.seconds <= 125), `every finished file is at most ~2 minutes (longest ${Math.max(...Object.values(api.audio).map(a => a.seconds)).toFixed(0)} s)`);
 ok(Object.values(api.audio).every(a => a.info.pauses === 0), "edge silences are not counted as shortened pauses");
 if (fails) console.log(el("summary").innerHTML.replace(/<tr/g, "\n<tr").replace(/<[^>]+>/g, " ").slice(0, 2000));
 console.log(fails ? `${fails} FAILED` : "all passed");

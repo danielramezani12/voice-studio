@@ -132,6 +132,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     <div class="row">
       <button class="primary" id="btnConvert">آماده کن (استایل و تکست)</button>
       <button id="btnOffline">بدون اینترنت آماده کن</button>
+      <span class="hint" id="folderHint"></span>
     </div>
     <p class="hint">برچسب های <span class="ltr">{c12}</span>، یادداشت های <span class="ltr">[VISUAL: …]</span>، تیترها، شماره پاراگراف ها و <span class="ltr">**(analysis)**</span> خودکار حذف می شوند. کلمات متن عوض نمی شوند؛ فقط بلوک بندی، style، تگ ها و علامت گذاری اضافه می شود.</p>
     <div class="bar" aria-hidden="true"><i id="convBar"></i></div>
@@ -175,7 +176,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
     <p class="status" id="audioStatus" hidden></p>
-    <div class="row"><button class="primary" id="btnAudioRetry" hidden>تلاش دوباره (فقط بخش های ناموفق)</button></div>
+    <div class="row"><button class="primary" id="btnAudioRetry" hidden>تلاش دوباره (فقط بخش های ناموفق)</button><button class="primary" id="btnSaveAll" hidden>ذخیره همه فایل ها در پوشه</button></div>
     <div id="summary"></div>
     <div class="parts" id="parts"></div>
     <details>
@@ -194,10 +195,18 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29d";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29e";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
-const WPM_LONG = 145, WPM_SHORT = 150, SHORT_MAX = 59;
+const SHORT_MAX = 59;
+// Words per minute of the finished file, pauses included, used for part lengths and time estimates.
+// Measured on real files (2026-11-29d): with the speed set to 150 wpm without pauses, the finished files
+// run at about 116 wpm overall (0.775 x target). Without the speed adjustment the voice is much faster.
+const OVERALL_RATIO = 0.775;
+function wpmEst(name) {
+  const on = $("fixSpeed").checked, t = Number($("targetWpm").value);
+  return on ? (t >= 100 && t <= 220 ? t : 150) * OVERALL_RATIO : (/^short/i.test(name || "") ? 150 : 145);
+}
 const FULL_STORY = "The full story is on the channel.";
 const EVENT_TAGS = ["short pause","long pause","breath","sigh","exhales","gasp","chuckle","laugh","tsk","throat-clearing","whispers"];
 const BANNED_STYLE = ["flat","monotone","no emotion","same voice","keep the","pitch","loudness","male","female","man","woman","old","young","accent","british","american","voice"];
@@ -308,11 +317,11 @@ function parseLong(text) {
     const c = cleanLine(l); if (c) cur.push(c);
   }
   flush();
-  return groupParts(paras, Number($("partMin").value || 1.5) * WPM_LONG);
+  return groupParts(paras, Number($("partMin").value || 1.5) * wpmEst(""));
 }
 function splitSentences(s) { return s.split(/(?<=[.!?…]["”’)]?)\s+(?=["“(]?[A-Z0-9])/).filter(Boolean); }
 function groupParts(paras, target) {
-  const max = 2 * WPM_LONG, min = 0.75 * WPM_LONG;
+  const max = 2 * wpmEst(""), min = 0.75 * wpmEst("");
   // units: paragraphs, or the sentences of a paragraph that alone is longer than 2 minutes
   const units = [];
   for (const p of paras) {
@@ -655,7 +664,7 @@ function check(skeleton, text) {
   }
   const offPalette = [...new Set(parts.flatMap(p => p.blocks.map(b => b.style)).filter(s => s && !STYLE_PALETTE.includes(s)))];
   if (offPalette.length) warns.push(`styleهای خارج از فهرست ثابت (${offPalette.length} مورد) لحن را ناهماهنگ می کنند: ${offPalette.slice(0, 4).join(" | ")}`);
-  const short = parts.filter(p => /^short/i.test(p.name)).map(p => [p.name, wordsIn(p.blocks.map(b => b.text.join(" ")).join(" ")) / WPM_SHORT * 60]);
+  const short = parts.filter(p => /^short/i.test(p.name)).map(p => [p.name, wordsIn(p.blocks.map(b => b.text.join(" ")).join(" ")) / wpmEst(p.name) * 60]);
   for (const [nm, s] of short) if (s > SHORT_MAX - 4) warns.push(`[${nm}] حدود ${s.toFixed(0)} ثانیه تخمین زده می شود؛ Short باید زیر ${SHORT_MAX} ثانیه بماند.`);
   const pending = parts.filter(p => p.pending).map(p => p.name);
   return { errors, warns, parts, pending };
@@ -663,7 +672,7 @@ function check(skeleton, text) {
 function renderChecks(r) {
   const box = $("checks"); box.innerHTML = "";
   const p = document.createElement("p");
-  const est = r.parts.map(pt => { const w = wordsIn(pt.blocks.map(b => b.text.join(" ")).join(" ")); return `${pt.name}: ~${fmt(w / (/^short/i.test(pt.name) ? WPM_SHORT : WPM_LONG) * 60)}`; }).join(" · ");
+  const est = r.parts.map(pt => { const w = wordsIn(pt.blocks.map(b => b.text.join(" ")).join(" ")); return `${pt.name}: ~${fmt(w / wpmEst(pt.name) * 60)}`; }).join(" · ");
   if (!r.errors.length) { p.className = "status ok"; p.textContent = `آماده است. ${r.parts.length - r.pending.length} بخش، ${r.parts.reduce((n, x) => n + x.blocks.length, 0)} بلوک. هیچ کلمه ای عوض نشده.\n` + est; }
   else { p.className = "status err"; p.textContent = "قبل از ساخت صدا این موارد را درست کنید:\n• " + r.errors.join("\n• "); }
   box.appendChild(p);
@@ -814,7 +823,10 @@ async function latestVersion() {
   } catch { return null; }
 }
 $("btnConvert").onclick = async () => {
-  if ($("autoAudio").checked) await ensureFolder(true);        // ask for the folder now, while the click still counts
+  if ($("autoAudio").checked && window.showDirectoryPicker && !(await ensureFolder(true))) {   // ask now, while the click still counts
+    status("convStatus", "warn", "پوشه ای انتخاب نشد. کار ادامه پیدا می کند؛ فایل ها روی صفحه می مانند و در آخر با «ذخیره همه فایل ها در پوشه» ذخیره می شوند.");
+    await sleep(2500);
+  }
   let justUpdated = false;
   try { justUpdated = sessionStorage.getItem("br-vs:updated") === APP_VERSION; } catch {}
   if (!justUpdated) {
@@ -848,7 +860,19 @@ const idb = {
   async get(k) { try { const d = await this.open(); return await new Promise(res => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); } catch { return undefined; } },
   async set(k, v) { try { const d = await this.open(); d.transaction("kv", "readwrite").objectStore("kv").put(v, k); } catch {} },
 };
-function showFolder(note) { $("folderName").textContent = dirHandle ? `پوشه: ${dirHandle.name}${note || ""}` : ""; }
+function showFolder(note) {
+  $("folderName").textContent = dirHandle ? `پوشه: ${dirHandle.name}${note || ""}` : "";
+  if (window.showDirectoryPicker) $("folderHint").textContent = dirHandle ? `ذخیره در پوشه «${dirHandle.name}»` : "پوشه ذخیره انتخاب نشده؛ با زدن «آماده کن» پنجره انتخاب پوشه باز می شود.";
+}
+// Save every file on the page into the folder (asks for the folder if needed). For files made while no
+// folder was chosen, or after a permission was refused.
+async function saveAll() {
+  if (!(await ensureFolder(true))) return status("audioStatus", "warn", "پوشه ای انتخاب نشد؛ فایل ها ذخیره نشدند.");
+  const names = Object.keys(audio).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  let n = 0;
+  for (const k of names) { try { const fh = await dirHandle.getFileHandle(k + ".wav", { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
+  status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${dirHandle.name}» ذخیره شد: ${names.map(k => k + ".wav").join("، ")}`);
+}
 async function folderReady() { try { return !!dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) === "granted"; } catch { return false; } }
 // interactive = called right after a click: may ask for permission or open the folder picker.
 async function ensureFolder(interactive) {
@@ -877,7 +901,7 @@ function renderPartRows(parts) {
     if (p.pending || audioFail[p.name]) el.dataset.s = "fail";
     const a = audio[p.name];
     const w = partWords(p);
-    el.innerHTML = `<div class="nm">${p.name}.wav</div><div class="meta">${p.blocks.length} blocks · ${w} words · ~${fmt(w / (/^short/i.test(p.name) ? WPM_SHORT : WPM_LONG) * 60)}</div><div class="ctl"></div>`;
+    el.innerHTML = `<div class="nm">${p.name}.wav</div><div class="meta">${p.blocks.length} blocks · ${w} words · ~${fmt(w / wpmEst(p.name) * 60)}</div><div class="ctl"></div>`;
     const ctl = el.querySelector(".ctl");
     const b = document.createElement("button"); b.className = "small"; b.textContent = a ? "Regenerate" : "Generate"; b.disabled = !!p.pending;
     b.onclick = async () => { await ensureFolder(true); makeAudio([p.name], true); }; ctl.appendChild(b);
@@ -901,7 +925,7 @@ function partReport(p, a) {
   if (i.capped) { up("warn"); msgs.push(`سرعت به سقف کند کردن رسید (×${fa(MAX_STRETCH)})`); }
   if (a.odd) { up("warn"); msgs.push("سرعت خام غیرعادی بود؛ احتمالا متن ناقص یا تکراری خوانده شده. گوش کنید"); }
   if (a.regenerated) msgs.push("یک بار خودکار دوباره ساخته شد");
-  const exp = partWords(p) / (short ? WPM_SHORT : WPM_LONG) * 60;
+  const exp = partWords(p) / wpmEst(p.name) * 60;
   if (Math.abs(a.seconds - exp) / exp > 0.25) { up("warn"); msgs.push(`${fa(Math.round((a.seconds - exp) / exp * 100))}٪ اختلاف با مدت تخمینی`); }
   return { lvl, msgs };
 }
@@ -989,9 +1013,11 @@ async function makeAudio(only, overwrite) {
   else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (${fa(fmt((Date.now() - t0) / 1000))}): ${fa(made)} از ${fa(todo.length)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
   lastAudioFailed = failed;
   $("btnAudioRetry").hidden = !failed.length;
+  $("btnSaveAll").hidden = toFolder || !window.showDirectoryPicker || !Object.keys(audio).length;
 }
 let lastAudioFailed = [];
 $("btnAudio").onclick = async () => { await ensureFolder(true); makeAudio(null, false); };
+$("btnSaveAll").onclick = async () => { await saveAll(); if (await folderReady()) $("btnSaveAll").hidden = true; };
 $("btnAudioRetry").onclick = async () => { await ensureFolder(true); makeAudio(lastAudioFailed, true); };
 
 /* ------------------------------------------------------------ post-processing (in the browser, after generation) */
@@ -1205,6 +1231,7 @@ if (window.showDirectoryPicker && typeof indexedDB !== "undefined") idb.get("dir
   dirHandle = h; showFolder((await folderReady()) ? "" : " (با زدن دکمه، اجازه نوشتن یک بار پرسیده می شود)");
 });
 $("btnRetry").hidden = !check("", $("out").value).pending.length;
+showFolder();
 
 /* Updates. GitHub Pages caches the page for up to 10 minutes, so even Ctrl+Shift+R can show an old copy.
    1) The service worker (sw.js) always fetches the page from the network, bypassing the browser cache;
