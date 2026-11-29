@@ -49,7 +49,7 @@ vm.runInContext(code + "\n;globalThis.__run = run;", ctx);
 const shown = [];
 let convText = ""; Object.defineProperty(el("convStatus"), "textContent", { get: () => convText, set: (v) => { convText = v; shown.push(v); } });
 // the page restores saved values on start; set the test inputs afterwards
-el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE";
+el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE"; el("autoAudio").checked = false;
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
 await ctx.__run(true);
 console.log(`scenario=${scenario}`);

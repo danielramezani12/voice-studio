@@ -77,11 +77,20 @@ ul.list li { margin: 2px 0; }
 .tag.fail { color: var(--red); border: 1px solid rgba(255,59,78,.5); }
 details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+table.sum { width: 100%; border-collapse: collapse; font-size: .82rem; direction: rtl; }
+table.sum th, table.sum td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: right; vertical-align: top; }
+table.sum th { color: var(--dim); font-weight: 500; }
+table.sum td.n { font-family: var(--mono); direction: ltr; text-align: right; white-space: nowrap; }
+table.sum tr.fail td:last-child { color: #FF8A96; } table.sum tr.warn td:last-child { color: var(--amber); } table.sum tr.ok td:last-child { color: var(--green); }
+table.sum tfoot td { font-weight: 700; border-bottom: 0; }
+.sumwrap { overflow-x: auto; }
+.update { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .bar i { display: block; height: 100%; width: 0; background: var(--cyan); transition: width .3s; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="status warn update" id="updateBar" hidden><span id="updateText"></span><button class="small" id="btnUpdate">به روز کن</button></div>
   <header>
     <h1><small>BLAST RADIUS · VOICE STUDIO</small>متن کلاد را بده، استایل و تکست آماده بگیر</h1>
     <div class="voice">voice <b>Enceladus</b> · <span id="modelLine"></span> · <span title="app version" id="appVersion"></span></div>
@@ -119,13 +128,15 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
       </label>
     </div>
     <label class="check" for="fullStory"><input type="checkbox" id="fullStory" checked> به آخر هر Short جمله <span class="ltr">"The full story is on the channel."</span> اضافه شود (اگر نداشته باشد)</label>
+    <label class="check" for="autoAudio"><input type="checkbox" id="autoAudio" checked> بعد از آماده شدن styleها، صدای همه بخش ها هم خودکار ساخته و در پوشه ذخیره شود (کل کار با یک دکمه)</label>
     <div class="row">
       <button class="primary" id="btnConvert">آماده کن (استایل و تکست)</button>
       <button id="btnOffline">بدون اینترنت آماده کن</button>
     </div>
     <p class="hint">برچسب های <span class="ltr">{c12}</span>، یادداشت های <span class="ltr">[VISUAL: …]</span>، تیترها، شماره پاراگراف ها و <span class="ltr">**(analysis)**</span> خودکار حذف می شوند. کلمات متن عوض نمی شوند؛ فقط بلوک بندی، style، تگ ها و علامت گذاری اضافه می شود.</p>
+    <div class="bar" aria-hidden="true"><i id="convBar"></i></div>
     <p class="status" id="convStatus" hidden></p>
-    <div class="row"><button class="primary" id="btnRetry" hidden>تلاش دوباره</button></div>
+    <div class="row"><button class="primary" id="btnRetry" hidden>تلاش دوباره (فقط بخش های ناموفق)</button></div>
   </section>
 
   <section>
@@ -160,10 +171,12 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
       </label>
     </div>
     <p class="hint">styleها از Gemini صدای آرام تر می خواهند؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از هدف باشد، همان مقدار باقی مانده را کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
+    <label class="check" for="cleanEdges"><input type="checkbox" id="cleanEdges" checked> شروع و پایان تمیز: ۰٫۱۵ ثانیه سکوت در اول و ۰٫۵ ثانیه در آخر هر فایل، با محو شدن خیلی کوتاه (بدون صدای تق)</label>
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
     <p class="status" id="audioStatus" hidden></p>
-    <div class="row"><button class="primary" id="btnAudioRetry" hidden>تلاش دوباره (فقط بخش های ساخته نشده)</button></div>
+    <div class="row"><button class="primary" id="btnAudioRetry" hidden>تلاش دوباره (فقط بخش های ناموفق)</button></div>
+    <div id="summary"></div>
     <div class="parts" id="parts"></div>
     <details>
       <summary>تنظیمات مدل</summary>
@@ -181,7 +194,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29c";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29d";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const WPM_LONG = 145, WPM_SHORT = 150, SHORT_MAX = 59;
@@ -231,7 +244,7 @@ $("btnKeyTest").onclick = async () => {
 if (store.get("key", "")) status("keyStatus", "ok", `کلید ذخیره شده در این مرورگر آماده است (…${store.get("key", "").slice(-4)}).`);
 $("src").value = store.get("src", "");
 $("src").oninput = () => store.set("src", $("src").value);
-$("out").value = upgradeStyles(store.get("out", ""));
+$("out").value = store.get("out", "");          // old palette styles are upgraded at start (below), once the palette is defined
 $("out").oninput = () => store.set("out", $("out").value);
 $("episode").value = store.get("episode", "");
 $("episode").oninput = () => store.set("episode", $("episode").value);
@@ -239,6 +252,9 @@ $("trimPauses").checked = store.get("trimPauses", true);
 $("maxPause").value = store.get("maxPause", 0.8);
 $("fixSpeed").checked = store.get("fixSpeed", true);
 $("targetWpm").value = store.get("targetWpm", 150);
+$("cleanEdges").checked = store.get("cleanEdges", true);
+$("autoAudio").checked = store.get("autoAudio", true);
+$("autoAudio").onchange = () => store.set("autoAudio", $("autoAudio").checked);
 function showModels() { $("modelLine").textContent = `${$("ttsModel").value} · ${$("textModel").value}`; }
 showModels();
 
@@ -270,27 +286,67 @@ function parseShorts(text) {
   }).filter(p => p.paras[0].length);
 }
 
+/* Long video -> parts of about partMin minutes (never over 2), cut only at natural places:
+   scene ends (headings, "---") are preferred, then paragraph ends; a paragraph longer than 2 minutes
+   is cut at a sentence end. The cut points are chosen together (dynamic programming), so the parts
+   come out balanced and the last one is never a tiny tail. */
 function parseLong(text) {
   let t = text.replace(/\r\n?/g, "\n");
-  let paras;
-  if (/^¶\s*\d+\s*$/m.test(t)) {
+  const pilcrow = /^¶\s*\d+\s*$/m.test(t);
+  if (pilcrow) {
     t = t.slice(t.search(/^¶\s*\d+\s*$/m));
-    const last = t.search(/^-{3,}\s*$/m); if (last > -1) t = t.slice(0, last);
-    paras = t.split(/^¶\s*\d+\s*$/m);
-  } else {
-    paras = t.split(/\n\s*\n/);
+    const last = t.search(/^-{3,}\s*$(?![\s\S]*^¶\s*\d+\s*$)/m); if (last > -1) t = t.slice(0, last);   // notes after the last paragraph
   }
-  paras = paras.map(p => p.split("\n").map(l => l.trim()).filter(keepLine).map(cleanLine).filter(Boolean)).filter(p => p.length);
-  // group paragraphs into parts of about partMin minutes, never over 2 minutes
-  const target = Number($("partMin").value || 1.5) * WPM_LONG, max = 2 * WPM_LONG;
-  const parts = []; let cur = [], words = 0;
+  // paragraphs, each marked with the kind of break before it: "scene" or "para"
+  const paras = []; let cur = [], brk = "para";
+  const flush = () => { if (cur.length) { paras.push({ lines: cur, brk }); brk = "para"; } cur = []; };
+  for (const raw of t.split("\n")) {
+    const l = raw.trim();
+    if (!l || (pilcrow && /^¶\s*\d+$/.test(l))) { flush(); continue; }
+    if (/^#/.test(l) || /^(-{3,}|\*{3,}|_{3,})$/.test(l) || /^\[(scene|act|chapter)\b[^\]]*\]$/i.test(l) || /^(scene|act|chapter)\s+[\dIVX]+\s*[:.\-–—]?\s*[^.!?]{0,40}$/i.test(l)) { flush(); if (paras.length) brk = "scene"; continue; }
+    if (!keepLine(l)) continue;
+    const c = cleanLine(l); if (c) cur.push(c);
+  }
+  flush();
+  return groupParts(paras, Number($("partMin").value || 1.5) * WPM_LONG);
+}
+function splitSentences(s) { return s.split(/(?<=[.!?…]["”’)]?)\s+(?=["“(]?[A-Z0-9])/).filter(Boolean); }
+function groupParts(paras, target) {
+  const max = 2 * WPM_LONG, min = 0.75 * WPM_LONG;
+  // units: paragraphs, or the sentences of a paragraph that alone is longer than 2 minutes
+  const units = [];
   for (const p of paras) {
-    const w = wordsIn(p.join(" "));
-    if (cur.length && (words + w > max || words >= target)) { parts.push(cur); cur = []; words = 0; }
-    cur.push(p); words += w;
+    const w = wordsIn(p.lines.join(" "));
+    if (w <= max) { units.push({ lines: p.lines, w, brk: p.brk, newPara: true }); continue; }
+    let chunk = [], cw = 0, first = true;
+    const push = () => { if (chunk.length) { units.push({ lines: [chunk.join(" ")], w: cw, brk: first ? p.brk : "sentence", newPara: first }); first = false; } chunk = []; cw = 0; };
+    for (const sen of splitSentences(p.lines.join(" "))) { const sw = wordsIn(sen); if (cw && cw + sw > target / 2) push(); chunk.push(sen); cw += sw; }
+    push();
   }
-  if (cur.length) parts.push(cur);
-  return parts.map((ps, i) => ({ name: String(i + 1), paras: ps }));
+  const n = units.length;
+  if (!n) return [];
+  const total = units.reduce((a, u) => a + u.w, 0);
+  const brkCost = { scene: 0, para: 4, sentence: 25 };
+  // best[i] = lowest cost of cutting units[0..i) into parts
+  const best = new Array(n + 1).fill(Infinity), from = new Array(n + 1).fill(0);
+  best[0] = 0;
+  for (let i = 1; i <= n; i++) {
+    let w = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      w += units[j].w;
+      if (w > max && j < i - 1) break;                       // over 2 minutes (a single unit is allowed)
+      let c = ((w - target) / target) ** 2 * 100;
+      if (w < min && total > min) c += 60;                  // too short a part
+      if (j > 0) c += brkCost[units[j].brk];
+      if (best[j] + c < best[i]) { best[i] = best[j] + c; from[i] = j; }
+    }
+  }
+  const cuts = []; for (let i = n; i > 0; i = from[i]) cuts.unshift([from[i], i]);
+  return cuts.map(([a, b], k) => {
+    const ps = [];
+    for (const u of units.slice(a, b)) { if (u.newPara || !ps.length) ps.push([...u.lines]); else ps[ps.length - 1].push(...u.lines); }
+    return { name: String(k + 1), paras: ps };
+  });
 }
 
 /* Old-style scripts: a direction paragraph ("You are a calm narrator...") followed by lines that
@@ -417,7 +473,7 @@ ${STYLE_PALETTE.map(s => "   - " + s).join("\n")}
    Use "${STYLE_PALETTE[0]}" for most of the text. Use the others only where they clearly fit: tension, grave facts, speaking to the listener or asking them a question, dry irony, the final reveal.
 5. Let punctuation carry the rhythm. Do not add <short pause>. Add <long pause> only right after a direct question to the listener (for example "So, what would you do? <long pause>"), at most one per part. Never use any other tag, and never use square brackets: they are read aloud.
 6. Output only the script. No explanations, no code fences.
-
+{context}
 SCRIPT
 <<<
 {script}
@@ -425,7 +481,7 @@ SCRIPT
 
 async function gemini(model, body) {
   const key = $("key").value.trim();
-  if (!key) throw new UserError("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
+  if (!key) throw fatal("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
   let last = "", lastCode = "";
   const waits = [10, 20, 40, 60];            // seconds between attempts; 5 attempts in total
   const tries = waits.length + 1;
@@ -445,18 +501,18 @@ async function gemini(model, body) {
     } catch (e) {
       last = "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران همه درخواست های Google API فقط با VPN کار می کنند."; lastCode = "اتصال برقرار نشد";
       if (attempt < 3) { await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show); continue; }
-      const err = new UserError(`${last}\nکار بعد از ${fa(attempt)} تلاش متوقف شد. VPN را بررسی کنید و «تلاش دوباره» را بزنید.`); err.retry = true; throw err;
+      const err = new UserError(`${last}\nکار بعد از ${fa(attempt)} تلاش متوقف شد. VPN را بررسی کنید و «تلاش دوباره» را بزنید.`); err.retry = true; err.network = true; throw err;
     }
     if (res.ok) return await res.json();
     const detail = (await res.text()).slice(0, 400);
-    if (/location is not supported/i.test(detail)) throw new UserError("گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره امتحان کنید.");
+    if (/location is not supported/i.test(detail)) throw fatal("گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره امتحان کنید.");
     const hints = {
       400: "درخواست نامعتبر بود (400). متن اسکریپت را بررسی کنید.",
       401: "کلید API پذیرفته نشد (401). کلید را بررسی کنید و مطمئن شوید VPN روشن است.",
       403: "دسترسی رد شد (403). کلید را بررسی کنید و مطمئن شوید VPN روشن است.",
       404: "مدل پیدا نشد (404). نام مدل احتمالا عوض شده؛ نام درست را از Google AI Studio بردارید و در «تنظیمات مدل» بگذارید.",
     };
-    if (hints[res.status]) throw new UserError(hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200));
+    if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); throw res.status === 400 ? new UserError(msg) : fatal(msg); }
     last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
     lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : res.status === 429 ? "، سقف استفاده" : "");
     if (attempt < tries) await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show);
@@ -474,6 +530,8 @@ async function waitWithCountdown(sec, attempt, tries, code, show) {
 }
 const fa = (x) => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 class UserError extends Error {}
+// A fatal error stops the whole job (no key, key rejected, wrong model, location): every part would fail the same way.
+function fatal(msg) { const e = new UserError(msg); e.fatal = true; return e; }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let noteTarget = "convStatus";
@@ -534,7 +592,9 @@ function offlineStyles(skeleton) {
 function parseTts(text) {
   const parts = []; let cur = null, blk = null; const errs = [];
   text.split("\n").forEach((raw, i) => {
-    const line = raw.trim(); if (!line || line.startsWith("//")) return;
+    const line = raw.trim();
+    if (cur && /^\/\/\s*NOT READY/i.test(line)) { cur.pending = line.replace(/^\/\/\s*NOT READY:?\s*/i, "") || "not ready"; return; }
+    if (!line || line.startsWith("//")) return;
     if (line.startsWith("===")) { cur = { name: line.slice(3).trim(), blocks: [] }; parts.push(cur); blk = null; return; }
     if (/^# style:/i.test(line)) { if (!cur) { errs.push(`خط ${i + 1}: style قبل از اولین === آمده.`); return; } blk = { style: line.split(":").slice(1).join(":").trim(), text: [], line: i + 1 }; cur.blocks.push(blk); return; }
     if (!cur) { errs.push(`خط ${i + 1}: متن قبل از اولین === آمده.`); return; }
@@ -573,7 +633,7 @@ function check(skeleton, text) {
     const t = b.text.join(" ");
     if (/\[[^\]]+\]/.test(t)) errors.push(`${where}: براکت مربعی پیدا شد؛ Gemini آن را بلند می خواند.`);
     for (const tag of t.match(/<[^<>]+>/g) || []) if (!EVENT_TAGS.includes(tag.slice(1, -1).trim().toLowerCase())) warns.push(`${where}: تگ ناشناخته ${tag}`);
-    if (!b.style) { warns.push(`${where}: بلوک style ندارد.`); continue; }
+    if (!b.style) { if (!p.pending) warns.push(`${where}: بلوک style ندارد.`); continue; }
     const n = b.style.split(/\s+/).length;
     if (n > 8) errors.push(`${where}: style بیشتر از ۸ کلمه است (${n}).`);
     if (n < 3) warns.push(`${where}: style کوتاه تر از ۳ کلمه است.`);
@@ -597,66 +657,151 @@ function check(skeleton, text) {
   if (offPalette.length) warns.push(`styleهای خارج از فهرست ثابت (${offPalette.length} مورد) لحن را ناهماهنگ می کنند: ${offPalette.slice(0, 4).join(" | ")}`);
   const short = parts.filter(p => /^short/i.test(p.name)).map(p => [p.name, wordsIn(p.blocks.map(b => b.text.join(" ")).join(" ")) / WPM_SHORT * 60]);
   for (const [nm, s] of short) if (s > SHORT_MAX - 4) warns.push(`[${nm}] حدود ${s.toFixed(0)} ثانیه تخمین زده می شود؛ Short باید زیر ${SHORT_MAX} ثانیه بماند.`);
-  return { errors, warns, parts };
+  const pending = parts.filter(p => p.pending).map(p => p.name);
+  return { errors, warns, parts, pending };
 }
 function renderChecks(r) {
   const box = $("checks"); box.innerHTML = "";
   const p = document.createElement("p");
   const est = r.parts.map(pt => { const w = wordsIn(pt.blocks.map(b => b.text.join(" ")).join(" ")); return `${pt.name}: ~${fmt(w / (/^short/i.test(pt.name) ? WPM_SHORT : WPM_LONG) * 60)}`; }).join(" · ");
-  if (!r.errors.length) { p.className = "status ok"; p.textContent = `آماده است. ${r.parts.length} بخش، ${r.parts.reduce((n, x) => n + x.blocks.length, 0)} بلوک. هیچ کلمه ای عوض نشده.\n` + est; }
+  if (!r.errors.length) { p.className = "status ok"; p.textContent = `آماده است. ${r.parts.length - r.pending.length} بخش، ${r.parts.reduce((n, x) => n + x.blocks.length, 0)} بلوک. هیچ کلمه ای عوض نشده.\n` + est; }
   else { p.className = "status err"; p.textContent = "قبل از ساخت صدا این موارد را درست کنید:\n• " + r.errors.join("\n• "); }
   box.appendChild(p);
+  if (r.pending.length) { const w = document.createElement("p"); w.className = "status warn"; w.textContent = `بخش های ${r.pending.join("، ")} هنوز style ندارند (Gemini جواب نداد یا قوانین را رعایت نکرد) و صدایشان ساخته نمی شود. در بخش ۱ «تلاش دوباره» را بزنید؛ فقط همین بخش ها دوباره امتحان می شوند.`; box.appendChild(w); }
   if (r.warns.length) { const w = document.createElement("p"); w.className = "status warn"; w.textContent = "هشدار:\n• " + r.warns.join("\n• "); box.appendChild(w); }
-  $("btnAudio").disabled = !!r.errors.length || !r.parts.length;
+  $("btnAudio").disabled = !!r.errors.length || !r.parts.some(p => !p.pending);
+  $("btnRetry").hidden = !r.pending.length;
 }
 function fmt(s) { s = Math.round(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
 function status(id, kind, msg) { const el = $(id); el.className = "status " + kind; el.textContent = msg; el.hidden = !msg; }
 
 let lastSkeleton = store.get("skeleton", "");
+let busy = false;                      // a job is running (no self-update reload meanwhile)
+// "=== name" chunks of a script, in order
+function splitParts(text) {
+  const m = new Map();
+  for (const c of text.replace(/\r\n?/g, "\n").split(/^(?====)/m)) if (c.startsWith("===")) m.set(c.split("\n")[0].slice(3).trim(), c.replace(/\s+$/, ""));
+  return m;
+}
+function assemble(names, chunks) { return `// ${($("episode").value || "episode").trim()} · voice: ${VOICE} · ${names.length} parts\n\n` + names.map(n => chunks.get(n)).join("\n\n") + "\n"; }
+function lastStyle(chunk) { const m = (chunk || "").match(/^#\s*style:.*$/gim); return m ? m[m.length - 1].replace(/^#\s*style:\s*/i, "").trim() : ""; }
+const NOT_READY = /^\/\/\s*NOT READY.*$\n?/gim;
+// A part without styles: the plain text (old [mood] hints removed: brackets are read aloud) and a NOT READY line.
+function pendingChunk(sk, why) {
+  const [head, ...rest] = sk.replace(NOT_READY, "").split("\n");
+  return `${head}\n// NOT READY: ${why.replace(/\s+/g, " ").slice(0, 160)}\n${rest.map(l => l.replace(/^(\s*)\[[^\]]+\]\s*/, "$1")).join("\n")}`;
+}
+
+/* One Gemini request per part (faster, more exact). Each part gets the style the previous part ended
+   with, so the narrator sounds the same across parts. If the answer breaks a rule, only that part is
+   asked again. A part that still fails is marked NOT READY (never filled in offline). */
+async function stylePart(sk, i, n, prevStyle, isShort) {
+  const name = sk.split("\n")[0].slice(3).trim();
+  const context = isShort
+    ? `\nCONTEXT\nThis is one Short, sent alone. Begin with "${STYLE_PALETTE[0]}" unless its first sentence clearly needs another style.\n`
+    : `\nCONTEXT\nThis is part ${i} of ${n} of one long episode. Each part is sent alone and the parts are played back to back, so the narrator must sound exactly the same in every part. ${prevStyle ? `The previous part ended with the style "${prevStyle}".` : "This is the opening part."} Begin this part with "${STYLE_PALETTE[0]}" unless its first sentences clearly need another style.\n`;
+  const ask = async () => {
+    const r = await gemini($("textModel").value.trim(), { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{context}", context).replace("{script}", sk) }] }], generationConfig: { temperature: 0.2 } });
+    const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).map(p => p.text || "")).join("");
+    return txt.trim().replace(/^```[a-z]*\s*\n/i, "").replace(/\n```\s*$/, "").trim();
+  };
+  const head = `بخش ${fa(i)} از ${fa(n)} (${name})`;
+  progress.label = `${head}: در حال نوشتن style`;
+  let out = await ask(), errs = check(sk, out).errors;
+  if (errs.length) {
+    progress.label = `${head}: جواب اول قوانین را رعایت نکرد؛ درخواست دوباره برای همین بخش`;
+    try { const again = await ask(), e2 = check(sk, again).errors; if (e2.length < errs.length) { out = again; errs = e2; } }
+    catch (e) { if (e.fatal) throw e; }
+  }
+  if (errs.length) return { ok: false, why: "جواب Gemini دو بار قوانین را رعایت نکرد: " + errs[0].split("\n")[0] };
+  return { ok: true, out: splitParts(out).get(name) || out };
+}
+// Style the parts in `todo` (in order), updating `chunks` and the script box after each part.
+async function styleParts(names, todo, chunks, kind, skMap) {
+  const failed = []; let netFails = 0;
+  for (const [k, name] of todo.entries()) {
+    const sk = skMap?.get(name) || chunks.get(name).replace(NOT_READY, "").replace(/^#\s*style:.*\n?/gim, "");
+    if (netFails >= 2) { chunks.set(name, pendingChunk(sk, "اتصال به گوگل قطع بود")); failed.push(name); continue; }
+    const prevName = names[names.indexOf(name) - 1];
+    const prev = prevName && !/NOT READY/i.test(chunks.get(prevName)) ? lastStyle(chunks.get(prevName)) : "";
+    $("convBar").style.width = (k / todo.length * 100) + "%";
+    try {
+      const r = await stylePart(sk, names.indexOf(name) + 1, names.length, prev, kind === "shorts");
+      if (r.ok) { chunks.set(name, r.out); netFails = 0; } else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
+    } catch (e) {
+      if (e.fatal || !(e instanceof UserError)) throw e;
+      netFails = e.network ? netFails + 1 : 0;
+      chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name);
+    }
+    $("out").value = assemble(names, chunks); store.set("out", $("out").value);
+  }
+  $("convBar").style.width = "0";
+  return failed;
+}
+function styleSummary(names, failed, t0, label) {
+  const ok = names.length - failed.length;
+  const parts = check("", $("out").value).parts;
+  const why = failed.map(n => `• ${n}: ${parts.find(p => p.name === n)?.pending || ""}`).join("\n");
+  return `${label}: ${fa(ok)} از ${fa(names.length)} بخش با Gemini آماده شد (${fa(fmt((Date.now() - t0) / 1000))}).` + (failed.length ? `\nآماده نشد (صدایشان ساخته نمی شود تا «تلاش دوباره» را بزنید):\n${why}` : "");
+}
 async function run(useGemini) {
   const src = $("src").value.trim();
   if (!src) return status("convStatus", "err", "اول متن را بچسبانید.");
   const s = structure(src);
   if (!s.parts.length) return status("convStatus", "err", "متنی برای خواندن پیدا نشد.");
   lastSkeleton = s.skeleton; store.set("skeleton", lastSkeleton);
-  noteTarget = "convStatus";
-  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry")]; btns.forEach(b => b.disabled = true);
+  noteTarget = "convStatus"; busy = true;
+  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry"), $("btnAudio")]; btns.forEach(b => b.disabled = true);
   $("btnRetry").hidden = true;
+  const skMap = splitParts(s.skeleton), names = [...skMap.keys()];
+  let auto = false;
   try {
-    let out;
-    if (useGemini) {
-      // No automatic fallback: if Gemini does not answer after all attempts, stop and offer "Try again".
-      // The offline version runs only from its own button.
-      progress.label = `${s.kind === "shorts" ? "Shorts" : "ویدیوی بلند"}: ${fa(s.parts.length)} بخش · Gemini در حال نوشتن styleها (معمولا چند دقیقه؛ صفحه را نبندید)`;
-      const model = $("textModel").value.trim();
-      const ask = async () => {
-        const r = await gemini(model, { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{script}", s.skeleton) }] }], generationConfig: { temperature: 0.2 } });
-        const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).map(p => p.text || "")).join("");
-        return txt.trim().replace(/^```[a-z]*\s*\n/i, "").replace(/\n```\s*$/, "").trim();
-      };
-      out = await ask();
-      if (check(s.skeleton, out).errors.length) {
-        progress.label = "نتیجه اول قوانین را کامل رعایت نکرد؛ یک بار دیگر از Gemini خواسته می شود";
-        try {
-          const again = await ask();
-          if (check(s.skeleton, again).errors.length < check(s.skeleton, out).errors.length) out = again;
-        } catch (e3) { if (!e3.retry) throw e3; }       // keep the first answer if the second try gets no reply
-      }
-    } else {
-      out = offlineStyles(s.skeleton);
-    }
-    const header = `// ${($("episode").value || "episode").trim()} · voice: ${VOICE} · ${s.parts.length} parts\n\n`;
-    $("out").value = header + out + "\n"; store.set("out", $("out").value);
-    const r = check(s.skeleton, $("out").value); renderChecks(r);
+    let chunks, failed = [];
+    const t0 = Date.now();
     const oldNote = s.oldStyle ? `\nاسکریپت دارای تگ یا style تشخیص داده شد: ${s.removed.length} خط دستورالعمل یا توضیح حذف شد (گفته نمی شود)، styleها به فهرست ثابت تبدیل شدند و براکت های مربعی پاک شدند.` : "";
-    status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${s.parts.length} بخش (${useGemini ? "Gemini" : "بدون اینترنت"}).`) + oldNote);
     resetParts();
+    if (useGemini) {
+      chunks = new Map(names.map(n => [n, pendingChunk(skMap.get(n), "در صف")]));
+      failed = await styleParts(names, names, chunks, s.kind, skMap);
+    } else {
+      chunks = splitParts(offlineStyles(s.skeleton));
+    }
+    $("out").value = assemble(names, chunks); store.set("out", $("out").value);
+    const r = check(s.skeleton, $("out").value); renderChecks(r);
+    const kindLabel = s.kind === "shorts" ? `Shorts (${fa(names.length)} فایل)` : `ویدیوی بلند (${fa(names.length)} بخش)`;
+    if (useGemini) status("convStatus", r.errors.length || failed.length ? "warn" : "ok", styleSummary(names, failed, t0, kindLabel) + (r.errors.length ? "\nچند مورد در بخش ۲ باید درست شود." : "") + oldNote);
+    else status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${kindLabel} (بدون اینترنت).`) + oldNote);
+    renderPartRows(r.parts);
+    auto = $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
     if (e.retry) $("btnRetry").hidden = false;
-  } finally { progress.label = ""; btns.forEach(b => b.disabled = false); }
+  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); renderChecks(check(lastSkeleton, $("out").value)); }
+  if (auto) await makeAudio(null, false);
 }
-$("btnRetry").onclick = () => run(true);
+// "Try again" for styles: only the parts marked NOT READY are sent again.
+async function retryStyles() {
+  const chunks = splitParts($("out").value), names = [...chunks.keys()];
+  const todo = names.filter(n => /^\/\/\s*NOT READY/im.test(chunks.get(n)));
+  if (!todo.length) return run(true);
+  noteTarget = "convStatus"; busy = true;
+  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry"), $("btnAudio")]; btns.forEach(b => b.disabled = true);
+  let auto = [];
+  try {
+    const t0 = Date.now();
+    const sks = splitParts(lastSkeleton);
+    const failed = await styleParts(names, todo, chunks, names.every(n => /^short/i.test(n)) ? "shorts" : "long", sks.size === names.length ? sks : null);
+    $("out").value = assemble(names, chunks); store.set("out", $("out").value);
+    const r = check(lastSkeleton && splitParts(lastSkeleton).size === names.length ? lastSkeleton : "", $("out").value); renderChecks(r);
+    status("convStatus", failed.length || r.errors.length ? "warn" : "ok", styleSummary(todo, failed, t0, "تلاش دوباره"));
+    renderPartRows(r.parts);
+    if ($("autoAudio").checked && !r.errors.length) auto = todo.filter(n => !failed.includes(n));
+  } catch (e) {
+    status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
+  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); renderChecks(check("", $("out").value)); }
+  if (auto.length) await makeAudio(auto, true);
+}
+$("btnRetry").onclick = async () => { if ($("autoAudio").checked) await ensureFolder(true); retryStyles(); };
 /* Self-update: "Prepare" first checks whether a newer copy of this page is online. If so it
    reloads the latest version (bypassing the 10-minute cache) and continues automatically.
    The pasted text and settings are already saved in this browser, so nothing is lost. */
@@ -669,6 +814,7 @@ async function latestVersion() {
   } catch { return null; }
 }
 $("btnConvert").onclick = async () => {
+  if ($("autoAudio").checked) await ensureFolder(true);        // ask for the folder now, while the click still counts
   let justUpdated = false;
   try { justUpdated = sessionStorage.getItem("br-vs:updated") === APP_VERSION; } catch {}
   if (!justUpdated) {
@@ -693,25 +839,50 @@ $("btnTxt").onclick = () => download(new Blob([$("out").value], { type: "text/pl
 
 /* ------------------------------------------------------------ step 3: audio */
 let dirHandle = null;
-const audio = {}; // name -> {blob, url, seconds, hash}
+const audio = {};        // name -> {raw, words, blob, url, seconds, hash, info, odd, regenerated}
+const audioFail = {};    // name -> error message of the last failed attempt
+// The chosen folder is remembered (IndexedDB) so it does not have to be picked again on every visit;
+// the browser may ask once for permission to write to it.
+const idb = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open("br-vs", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { try { const d = await this.open(); return await new Promise(res => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); } catch { return undefined; } },
+  async set(k, v) { try { const d = await this.open(); d.transaction("kv", "readwrite").objectStore("kv").put(v, k); } catch {} },
+};
+function showFolder(note) { $("folderName").textContent = dirHandle ? `پوشه: ${dirHandle.name}${note || ""}` : ""; }
+async function folderReady() { try { return !!dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) === "granted"; } catch { return false; } }
+// interactive = called right after a click: may ask for permission or open the folder picker.
+async function ensureFolder(interactive) {
+  if (!window.showDirectoryPicker) return false;
+  if (await folderReady()) return true;
+  if (!interactive) return false;
+  if (dirHandle) { try { if ((await dirHandle.requestPermission({ mode: "readwrite" })) === "granted") { showFolder(); return true; } } catch {} }
+  try { dirHandle = await showDirectoryPicker({ mode: "readwrite", id: "voice-studio" }); idb.set("dir", dirHandle); showFolder(); return true; }
+  catch (e) { if (e.name !== "AbortError") status("audioStatus", "err", "پوشه انتخاب نشد: " + e.message); return false; }
+}
 $("btnFolder").onclick = async () => {
   if (!window.showDirectoryPicker) return status("audioStatus", "warn", "این مرورگر انتخاب پوشه را پشتیبانی نمی کند (Chrome یا Edge لازم است). فایل ها دانلود می شوند.");
-  try { dirHandle = await showDirectoryPicker({ mode: "readwrite" }); $("folderName").textContent = "پوشه: " + dirHandle.name; }
+  try { dirHandle = await showDirectoryPicker({ mode: "readwrite", id: "voice-studio" }); idb.set("dir", dirHandle); showFolder(); }
   catch (e) { if (e.name !== "AbortError") status("audioStatus", "err", "پوشه انتخاب نشد: " + e.message); }
 };
 function resetParts() {
   for (const k in audio) { URL.revokeObjectURL(audio[k].url); delete audio[k]; }
+  for (const k in audioFail) delete audioFail[k];
   const r = check("", $("out").value); renderPartRows(r.parts);
 }
+const partWords = (p) => wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
 function renderPartRows(parts) {
   const box = $("parts"); box.innerHTML = "";
   for (const p of parts) {
     const el = document.createElement("div"); el.className = "part"; el.id = "part-" + p.name;
+    if (p.pending || audioFail[p.name]) el.dataset.s = "fail";
     const a = audio[p.name];
-    const w = wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
+    const w = partWords(p);
     el.innerHTML = `<div class="nm">${p.name}.wav</div><div class="meta">${p.blocks.length} blocks · ${w} words · ~${fmt(w / (/^short/i.test(p.name) ? WPM_SHORT : WPM_LONG) * 60)}</div><div class="ctl"></div>`;
     const ctl = el.querySelector(".ctl");
-    const b = document.createElement("button"); b.className = "small"; b.textContent = a ? "Regenerate" : "Generate"; b.onclick = () => makeAudio([p.name], true); ctl.appendChild(b);
+    const b = document.createElement("button"); b.className = "small"; b.textContent = a ? "Regenerate" : "Generate"; b.disabled = !!p.pending;
+    b.onclick = async () => { await ensureFolder(true); makeAudio([p.name], true); }; ctl.appendChild(b);
+    if (p.pending) { const t = document.createElement("span"); t.innerHTML = `<span class="tag fail">style آماده نیست</span>`; ctl.appendChild(t); }
+    else if (audioFail[p.name] && !a) { const t = document.createElement("span"); t.innerHTML = `<span class="tag fail">ناموفق</span>`; ctl.appendChild(t); }
     if (a) {
       const au = document.createElement("audio"); au.controls = true; au.src = a.url; ctl.appendChild(au);
       const d = document.createElement("button"); d.className = "small"; d.textContent = "Save"; d.onclick = () => saveFile(p.name + ".wav", a.blob, true); ctl.appendChild(d);
@@ -720,62 +891,108 @@ function renderPartRows(parts) {
     box.appendChild(el);
   }
 }
-function qcTag(p, a) {
-  const short = /^short/i.test(p.name);
-  const w = wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
-  const exp = w / (short ? WPM_SHORT : WPM_LONG) * 60;
-  const dup = Object.entries(audio).some(([n, x]) => n !== p.name && x.hash === a.hash);
-  const msgs = [];
+// Quality report of one generated file: level (ok | warn | fail) and messages.
+function partReport(p, a) {
+  const short = /^short/i.test(p.name), i = a.info || {}, msgs = [];
   let lvl = "ok";
-  if (dup) { lvl = "fail"; msgs.push("DUPLICATE"); }
-  if (short && a.seconds > SHORT_MAX) { lvl = "fail"; msgs.push(`over ${SHORT_MAX}s`); }
-  if (Math.abs(a.seconds - exp) / exp > 0.25 && lvl !== "fail") { lvl = "warn"; msgs.push(`${Math.round((a.seconds - exp) / exp * 100)}% vs estimate`); }
-  const i = a.info || {};
-  const speed = i.wpmBefore ? ` <span class="tag ${i.capped ? "warn" : "ok"}" title="سرعت بدون مکث ها، کلمه در دقیقه">سرعت ${Math.round(i.wpmBefore)}${i.stretch > 1.005 ? ` ← ${Math.round(i.wpmAfter)} (×${i.stretch.toFixed(2)})` : ""}${i.capped ? " · به سقف رسید" : ""}</span>` : "";
+  const up = (l) => { if (l === "fail" || (l === "warn" && lvl === "ok")) lvl = l; };
+  if (Object.entries(audio).some(([n, x]) => n !== p.name && x.hash === a.hash)) { up("fail"); msgs.push("تکراری: با فایل دیگری یکی است"); }
+  if (short && a.seconds > SHORT_MAX) { up("fail"); msgs.push(`بیشتر از ${fa(SHORT_MAX)} ثانیه`); }
+  if (i.capped) { up("warn"); msgs.push(`سرعت به سقف کند کردن رسید (×${fa(MAX_STRETCH)})`); }
+  if (a.odd) { up("warn"); msgs.push("سرعت خام غیرعادی بود؛ احتمالا متن ناقص یا تکراری خوانده شده. گوش کنید"); }
+  if (a.regenerated) msgs.push("یک بار خودکار دوباره ساخته شد");
+  const exp = partWords(p) / (short ? WPM_SHORT : WPM_LONG) * 60;
+  if (Math.abs(a.seconds - exp) / exp > 0.25) { up("warn"); msgs.push(`${fa(Math.round((a.seconds - exp) / exp * 100))}٪ اختلاف با مدت تخمینی`); }
+  return { lvl, msgs };
+}
+function qcTag(p, a) {
+  const { lvl, msgs } = partReport(p, a), i = a.info || {};
+  const speed = i.wpmBefore ? ` <span class="tag ${i.capped ? "warn" : "ok"}" title="سرعت بدون مکث ها، کلمه در دقیقه">سرعت ${Math.round(i.wpmBefore)}${i.stretch > 1.005 ? ` → ${Math.round(i.wpmAfter)} (×${i.stretch.toFixed(2)})` : ""}${i.capped ? " · به سقف رسید" : ""}</span>` : "";
   const cut = i.pauses ? ` <span class="tag ok" title="مکث های کوتاه شده">${i.pauses} مکث −${i.removed.toFixed(1)} ثانیه</span>` : "";
-  return `<span class="tag ${lvl}">${fmt(a.seconds)} ${msgs.join(" · ") || "OK"}</span>${speed}${cut}`;
+  return `<span class="tag ${lvl}" title="${escapeHtml(msgs.join(" · "))}">${fmt(a.seconds)} ${lvl === "ok" ? "OK" : lvl === "warn" ? "هشدار" : "خطا"}</span>${speed}${cut}`;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+// Summary table of every part: length, speed, pauses, errors and warnings.
+function renderSummary(parts) {
+  const box = $("summary");
+  if (!parts.some(p => audio[p.name] || audioFail[p.name])) { box.innerHTML = ""; return; }
+  let total = 0, good = 0, warn = 0, bad = 0;
+  const rows = parts.map(p => {
+    const a = audio[p.name];
+    if (p.pending) { bad++; return `<tr class="fail"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>style آماده نیست: ${escapeHtml(p.pending)}</td></tr>`; }
+    if (!a) { if (audioFail[p.name]) bad++; return `<tr class="${audioFail[p.name] ? "fail" : "warn"}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>${audioFail[p.name] ? "ناموفق: " + escapeHtml(audioFail[p.name]) : "هنوز ساخته نشده"}</td></tr>`; }
+    const { lvl, msgs } = partReport(p, a), i = a.info || {};
+    total += a.seconds; if (lvl === "ok") good++; else if (lvl === "warn") warn++; else bad++;
+    const speed = i.wpmBefore ? (i.stretch > 1.005 ? `${Math.round(i.wpmBefore)} → ${Math.round(i.wpmAfter)}` : `${Math.round(i.wpmBefore)}`) : "—";
+    return `<tr class="${lvl}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">${a.seconds.toFixed(1)}</td><td class="n">${speed}</td><td class="n">${i.pauses || 0}</td><td>${lvl === "ok" ? "سالم" + (msgs.length ? " · " + escapeHtml(msgs.join(" · ")) : "") : escapeHtml(msgs.join(" · "))}</td></tr>`;
+  }).join("");
+  box.innerHTML = `<h2 style="margin:8px 0">خلاصه</h2><div class="sumwrap"><table class="sum"><thead><tr><th>فایل</th><th>ثانیه</th><th>سرعت (کلمه در دقیقه، بدون مکث)</th><th>مکث کوتاه شده</th><th>وضعیت</th></tr></thead><tbody>${rows}</tbody>`
+    + `<tfoot><tr><td>جمع</td><td class="n">${fmt(total)}</td><td colspan="3">${fa(good)} سالم · ${fa(warn)} با هشدار · ${fa(bad)} خطا یا ناموفق، از ${fa(parts.length)} فایل</td></tr></tfoot></table></div>`;
+}
+// One part: TTS -> post-processing; a file whose raw speed is far off (truncated, repeated or garbled
+// reading) is generated once more automatically.
+async function makeOnePart(p, head) {
+  const words = partWords(p);
+  const body = {
+    contents: [{ role: "user", parts: p.blocks.map(b => ({ text: b.text.join(" "), ...(b.style ? { speechMetadata: { style: b.style } } : {}) })) }],
+    generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice: VOICE } } },
+  };
+  let res = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    progress.label = `${head}: در حال ساخت صدا` + (attempt > 1 ? " (بار دوم: صدای قبلی سرعت غیرعادی داشت)" : "");
+    const raw = toWav(await gemini($("ttsModel").value.trim(), body));
+    status("audioStatus", "info", `${head}: تنظیم سرعت، مکث ها و شروع و پایان ...`);
+    const { blob, info } = await postProcess(raw, words);
+    const w = info?.wpmBefore || 0;
+    res = { raw, words, blob, info, odd: !!w && (w < 120 || w > 300), regenerated: attempt > 1 };
+    if (!res.odd) break;
+  }
+  res.hash = await sha256(res.raw);
+  res.seconds = await wavSeconds(res.blob);
+  return res;
 }
 async function makeAudio(only, overwrite) {
   const r = check("", $("out").value);
   if (r.errors.length) { renderChecks(r); return status("audioStatus", "err", "اسکریپت هنوز خطا دارد (بخش ۲)."); }
-  noteTarget = "audioStatus";
-  const parts = r.parts.filter(p => !only || only.includes(p.name));
-  $("btnAudio").disabled = true; $("btnAudioRetry").hidden = true; lastAudioJob = [only, overwrite];
-  let done = 0;
+  noteTarget = "audioStatus"; busy = true;
+  const parts = r.parts.filter(p => !p.pending && (!only || only.includes(p.name)));
+  const todo = parts.filter(p => overwrite || !audio[p.name]);
+  const btns = [$("btnAudio"), $("btnConvert"), $("btnRetry"), $("btnOffline")]; btns.forEach(b => b.disabled = true);
+  $("btnAudioRetry").hidden = true;
+  const toFolder = await ensureFolder(false);
+  const failed = []; let made = 0, netFails = 0, stopped = "";
+  const t0 = Date.now();
   try {
-    for (const p of parts) {
-      if (audio[p.name] && !overwrite) { done++; continue; }
+    for (const [k, p] of todo.entries()) {
+      const head = `بخش ${fa(k + 1)} از ${fa(todo.length)} (${p.name}.wav)`;
+      if (netFails >= 2) { audioFail[p.name] = "اتصال به گوگل قطع بود"; failed.push(p.name); continue; }
       const row = $("part-" + p.name); if (row) row.dataset.s = "work";
-      progress.label = `ساخت ${p.name}.wav (${fa(done + 1)} از ${fa(parts.length)})`;
-      const body = {
-        contents: [{ role: "user", parts: p.blocks.map(b => ({ text: b.text.join(" "), ...(b.style ? { speechMetadata: { style: b.style } } : {}) })) }],
-        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice: VOICE } } },
-      };
-      const resp = await gemini($("ttsModel").value.trim(), body);
-      const raw = toWav(resp);
-      const hash = await sha256(raw);
-      const words = wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
-      status("audioStatus", "info", `${p.name}.wav ساخته شد؛ تنظیم سرعت و مکث ها ...`);
-      const { blob, info } = await postProcess(raw, words);
-      const seconds = await wavSeconds(blob);
-      if (audio[p.name]) URL.revokeObjectURL(audio[p.name].url);
-      audio[p.name] = { raw, words, blob, url: URL.createObjectURL(blob), seconds, hash, info };
-      if (dirHandle) await saveFile(p.name + ".wav", blob, false);
-      done++; $("bar").style.width = (done / parts.length * 100) + "%";
-      renderPartRows(r.parts);
-      await sleep(1500);
+      try {
+        const a = await makeOnePart(p, head);
+        if (audio[p.name]) URL.revokeObjectURL(audio[p.name].url);
+        audio[p.name] = { ...a, url: URL.createObjectURL(a.blob) };
+        delete audioFail[p.name]; netFails = 0; made++;
+        if (toFolder) await saveFile(p.name + ".wav", a.blob, false);
+      } catch (e) {
+        if (e.fatal || !(e instanceof UserError)) { stopped = e instanceof UserError ? e.message : "خطا: " + (e.message || e); audioFail[p.name] = stopped.split("\n")[0]; failed.push(p.name); break; }
+        netFails = e.network ? netFails + 1 : 0;
+        audioFail[p.name] = e.message.split("\n")[0]; failed.push(p.name);
+      }
+      $("bar").style.width = ((k + 1) / todo.length * 100) + "%";
+      renderPartRows(r.parts); renderSummary(r.parts);
+      if (k < todo.length - 1) await sleep(1500);
     }
-    const saved = dirHandle ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : " برای ذخیره، دکمه Save هر بخش را بزنید (یا اول پوشه را انتخاب کنید).";
-    status("audioStatus", "ok", `تمام شد: ${done} فایل.${saved}\nگوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا Enceladus باشد، اسم ها درست تلفظ شده باشند.`);
-  } catch (e) {
-    status("audioStatus", "err", (e instanceof UserError ? e.message : "خطا: " + (e.message || e)) + (done ? `\n${fa(done)} فایلی که ساخته شده بود سر جایش است.` : ""));
-    if (e.retry) $("btnAudioRetry").hidden = false;
-  } finally { progress.label = ""; $("btnAudio").disabled = false; $("bar").style.width = "0"; renderPartRows(r.parts); }
+  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); $("bar").style.width = "0"; renderPartRows(r.parts); renderSummary(r.parts); renderChecks(check("", $("out").value)); }
+  const saved = toFolder ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : (window.showDirectoryPicker ? " پوشه ای انتخاب نشده بود؛ «انتخاب پوشه» را بزنید (فایل های ساخته شده بعد از انتخاب، با Save ذخیره می شوند)." : " برای ذخیره، دکمه Save هر بخش را بزنید.");
+  const pending = r.pending.length && !only ? `\nبخش های ${r.pending.join("، ")} style ندارند و ساخته نشدند (در بخش ۱ «تلاش دوباره»).` : "";
+  if (stopped) status("audioStatus", "err", `${stopped}\nکار متوقف شد. ${fa(made)} فایل ساخته شد.`);
+  else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (${fa(fmt((Date.now() - t0) / 1000))}): ${fa(made)} از ${fa(todo.length)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
+  lastAudioFailed = failed;
+  $("btnAudioRetry").hidden = !failed.length;
 }
-$("btnAudio").onclick = () => makeAudio(null, false);
-let lastAudioJob = [null, false];
-// Retry the same job; parts already made are skipped (a single Regenerate retries just that part).
-$("btnAudioRetry").onclick = () => makeAudio(lastAudioJob[0], lastAudioJob[0] ? lastAudioJob[1] : false);
+let lastAudioFailed = [];
+$("btnAudio").onclick = async () => { await ensureFolder(true); makeAudio(null, false); };
+$("btnAudioRetry").onclick = async () => { await ensureFolder(true); makeAudio(lastAudioFailed, true); };
 
 /* ------------------------------------------------------------ post-processing (in the browser, after generation) */
 // Every generated file keeps its raw version; the saved file is postProcess(raw), so a settings change can redo it.
@@ -798,10 +1015,32 @@ async function postProcess(raw, words) {
     }
   }
   if ($("trimPauses").checked) {
-    const r = trimPauses(pcm.samples, pcm.rate, maxPauseSec());
+    const r = trimPauses(pcm.samples, pcm.rate, maxPauseSec(), $("cleanEdges").checked);
     pcm = { ...pcm, samples: r.samples }; info.pauses = r.pauses; info.removed = r.removed;
   }
+  if ($("cleanEdges").checked) pcm = { ...pcm, samples: cleanEdges(pcm.samples, pcm.rate, LEAD_SEC, TAIL_SEC) };
   return { blob: writeWav(pcm.samples, pcm.rate), info };
+}
+/* Clean start and end: exactly `lead` seconds of silence before the first sound and `tail` seconds after
+   the last one, so the files sit evenly back to back. 50 ms of the real audio around the speech is kept
+   (soft onsets, breath and decay) and faded in/out over those 50 ms, so there is never a click. */
+const LEAD_SEC = 0.15, TAIL_SEC = 0.5;
+function cleanEdges(x, rate, lead, tail) {
+  const { F, runs } = silentRuns(x, rate);
+  let start = 0, end = x.length;
+  if (runs.length && runs[0][0] === 0) start = Math.min(x.length, runs[0][1] * F);
+  const last = runs[runs.length - 1];
+  if (last && last[1] * F >= x.length && last[0] > 0) end = last[0] * F;
+  if (end - start < rate * 0.1) return x;                   // nothing that sounds like speech: leave as is
+  const keep = Math.round(rate * 0.05);
+  const a = Math.max(0, start - keep), b = Math.min(x.length, end + keep);
+  const L = Math.max(0, Math.round(lead * rate) - (start - a)), T = Math.max(0, Math.round(tail * rate) - (b - end));
+  const y = new Float32Array(L + (b - a) + T);
+  y.set(x.subarray(a, b), L);
+  const fin = start - a, fout = b - end;
+  for (let i = 0; i < fin; i++) y[L + i] *= i / fin;
+  for (let i = 0; i < fout; i++) y[L + (b - a) - 1 - i] *= i / fout;
+  return y;
 }
 // 16-bit PCM WAV -> mono Float32Array (other formats return null)
 function readWav(u8) {
@@ -851,10 +1090,11 @@ function speechSeconds(x, rate) {
   const pause = runs.reduce((n, [a, b]) => n + (b - a >= min ? Math.min(x.length, b * F) - a * F : 0), 0);
   return (x.length - pause) / rate;
 }
-function trimPauses(x, rate, maxSec) {
+// skipEdges: leave the silence at the very start and end alone (cleanEdges sets those exactly).
+function trimPauses(x, rate, maxSec, skipEdges = false) {
   const { F, runs } = silentRuns(x, rate);
   const keepF = Math.round(maxSec * 100), cuts = [];       // [startSample, endSample) to remove
-  for (const [f, e] of runs) if (e - f > keepF) { const head = Math.floor(keepF / 2); cuts.push([(f + head) * F, Math.min(x.length, (e - (keepF - head)) * F)]); }
+  for (const [f, e] of runs) if (e - f > keepF && !(skipEdges && (f === 0 || e * F >= x.length))) { const head = Math.floor(keepF / 2); cuts.push([(f + head) * F, Math.min(x.length, (e - (keepF - head)) * F)]); }
   if (!cuts.length) return { samples: x, pauses: 0, removed: 0 };
   const X = Math.min(F, 240), out = new Float32Array(x.length - cuts.reduce((n, [a, b]) => n + (b - a), 0));
   let o = 0, from = 0;
@@ -898,23 +1138,25 @@ function timeStretch(x, rate, ratio) {
 }
 async function reprocessAll() {
   store.set("trimPauses", $("trimPauses").checked); store.set("maxPause", maxPauseSec());
-  store.set("fixSpeed", $("fixSpeed").checked); store.set("targetWpm", targetWpm());
+  store.set("fixSpeed", $("fixSpeed").checked); store.set("targetWpm", targetWpm()); store.set("cleanEdges", $("cleanEdges").checked);
   const names = Object.keys(audio);
-  if (!names.length) return;
+  if (!names.length || busy) return;
+  const toFolder = await folderReady();
   for (const n of names) {
     status("audioStatus", "info", `پردازش دوباره ${n}.wav ...`);
     const a = audio[n], { blob, info } = await postProcess(a.raw, a.words);
     URL.revokeObjectURL(a.url);
     Object.assign(a, { blob, info, url: URL.createObjectURL(blob), seconds: await wavSeconds(blob) });
-    if (dirHandle) await saveFile(n + ".wav", blob, false);
+    if (toFolder) await saveFile(n + ".wav", blob, false);
   }
-  renderPartRows(check("", $("out").value).parts);
-  status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (dirHandle ? ` فایل های پوشه «${dirHandle.name}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
+  const parts = check("", $("out").value).parts; renderPartRows(parts); renderSummary(parts);
+  status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (toFolder ? ` فایل های پوشه «${dirHandle.name}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
 }
 $("trimPauses").onchange = reprocessAll;
 $("maxPause").onchange = reprocessAll;
 $("fixSpeed").onchange = reprocessAll;
 $("targetWpm").onchange = reprocessAll;
+$("cleanEdges").onchange = reprocessAll;
 
 function toWav(resp) {
   const chunks = [];
@@ -950,12 +1192,49 @@ function safeName() { return ($("episode").value || "").trim().replace(/[^\w.-]+
 
 
 /* ------------------------------------------------------------ start */
+$("out").value = upgradeStyles($("out").value);
 if (!window.showDirectoryPicker) { $("btnFolder").hidden = true; $("folderName").textContent = "روی این دستگاه هر فایل با دکمه Save دانلود می شود."; }
 if ($("out").value.trim()) { renderChecks(check(lastSkeleton, $("out").value)); renderPartRows(check("", $("out").value).parts); }
 else $("btnAudio").disabled = true;
 $("appVersion").textContent = "v" + APP_VERSION;
 // History on GitHub was removed (files now go straight to a Google Drive folder): forget its old settings and token.
 try { for (const k of ["ghRepo", "ghToken", "project"]) localStorage.removeItem("br-vs:" + k); } catch {}
+// Remembered folder (Chrome / Edge): ready at once if permission is still granted, else asked on the next click.
+if (window.showDirectoryPicker && typeof indexedDB !== "undefined") idb.get("dir").then(async h => {
+  if (!h || dirHandle) return;
+  dirHandle = h; showFolder((await folderReady()) ? "" : " (با زدن دکمه، اجازه نوشتن یک بار پرسیده می شود)");
+});
+$("btnRetry").hidden = !check("", $("out").value).pending.length;
+
+/* Updates. GitHub Pages caches the page for up to 10 minutes, so even Ctrl+Shift+R can show an old copy.
+   1) The service worker (sw.js) always fetches the page from the network, bypassing the browser cache;
+      its own cache is only for opening the app offline. A new sw.js URL per version replaces the old one.
+   2) On opening (and every few minutes) the page asks for "?check=<time>", which no cache can serve
+      stale; if that copy is newer, the page reloads as "?v=<new version>" (a new address, so it is
+      fetched fresh). While a job runs or audio is on the page, it shows an "Update" button instead. */
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register("sw.js?v=" + encodeURIComponent(APP_VERSION), { scope: "./", updateViaCache: "none" }).catch(() => {});
+}
+function reloadTo(v) {
+  try { sessionStorage.setItem("br-vs:reloadedTo", v); } catch {}
+  store.set("src", $("src").value); store.set("out", $("out").value); store.set("episode", $("episode").value);
+  location.replace(location.pathname + "?v=" + encodeURIComponent(v));
+}
+async function checkForUpdate() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const v = await latestVersion();
+  if (!v || !(v > APP_VERSION)) { $("updateBar").hidden = true; return; }
+  let tried = ""; try { tried = sessionStorage.getItem("br-vs:reloadedTo") || ""; } catch {}
+  if (!busy && !Object.keys(audio).length && tried !== v) return reloadTo(v);
+  $("updateText").textContent = tried === v && !busy && !Object.keys(audio).length
+    ? `نسخه ${v} منتشر شده ولی هنوز به این دستگاه نرسیده؛ یکی دو دقیقه بعد «به روز کن» را بزنید.`
+    : `نسخه جدید برنامه (${v}) آماده است. ${busy ? "بعد از تمام شدن کار فعلی" : "بعد از ذخیره فایل ها"} «به روز کن» را بزنید.`;
+  $("updateBar").hidden = false;
+}
+$("btnUpdate").onclick = async () => { const v = await latestVersion(); if (v && v > APP_VERSION) reloadTo(v); else location.reload(); };
+checkForUpdate();
+setInterval(checkForUpdate, 5 * 60 * 1000);
+
 // After a self-update reload, continue the "Prepare" the user had pressed.
 try {
   if (sessionStorage.getItem("br-vs:autorun") === "1") {

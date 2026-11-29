@@ -15,6 +15,7 @@ const ctx = { console, atob, btoa, Blob, URL, crypto, setTimeout: (f) => { f(); 
 vm.createContext(ctx);
 vm.runInContext(code + "\n;globalThis.__api = { trimPauses, postProcess, readWav, writeWav, wavSeconds, toWav, timeStretch, speechSeconds, check, upgradeStyles, STYLE_PALETTE };", ctx);
 const api = ctx.__api;
+el("cleanEdges").checked = false;   // edges are tested in harness_long.mjs; here lengths must match exactly
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? "ok   " : "FAIL ") + msg); if (!cond) fails++; };
 
@@ -72,3 +73,14 @@ ok(!/api\.github\.com|id="gh|\bloadHistory\b/.test(html), "no GitHub History cod
 ok(fetched.length === 0, "no network calls");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;
+// regression: a saved script in the browser must not break the start of the page
+{
+  const saved = { "br-vs:out": JSON.stringify("// x\n\n=== 1\n# style: calm narrator, quietly tense\nHello there.\n") };
+  const els2 = {}; const el2 = (id) => els2[id] ??= { id, value: "", checked: false, textContent: "", innerHTML: "", hidden: false, disabled: false, className: "", dataset: {}, style: {}, appendChild() {}, querySelector() { return el2(id + "_q"); }, select() {}, addEventListener() {} };
+  const ctx2 = { ...ctx, document: { getElementById: el2, createElement: () => el2("t" + Math.random()), body: { appendChild() {} } }, localStorage: { getItem: (k) => saved[k] ?? null, setItem() {}, removeItem() {} } };
+  vm.createContext(ctx2);
+  let err = null; try { vm.runInContext(code, ctx2); } catch (e) { err = e; }
+  console.log((err ? "FAIL " : "ok   ") + "page starts with a saved script" + (err ? ": " + err.message : ""));
+  console.log((/slow pace, quietly tense/.test(el2("out").value) ? "ok   " : "FAIL ") + "saved old style upgraded on start");
+  if (err || !/slow pace, quietly tense/.test(el2("out").value)) process.exitCode = 1;
+}
