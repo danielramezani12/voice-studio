@@ -44,4 +44,6 @@ Paste a script from Claude, get TTS blocks with style and text, and make the aud
 
 ## Files
 
-`index.html` (the app) · `manifest.webmanifest` + `icon-*.png` (phone home-screen icon) · `README.md` (this guide).
+`index.html` (the app) · `manifest.webmanifest` + `icon-*.png` (phone home-screen icon) · `README.md` (this guide) · `tests/` (Node tests).
+
+**Tests:** from the repo root, run `node tests/harness_busy.mjs index.html tests/fixtures/old_short_a.txt main-busy` (and the other commands in `tests/README.md`). No key or network needed.

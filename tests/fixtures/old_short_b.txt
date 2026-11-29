@@ -1,0 +1,9 @@
+You are a calm documentary narrator in American English. This is a YouTube Short. Follow every tag in square brackets, and never read a tag aloud. Say DVDs as separate letters.
+
+[calm, matter-of-fact] One in every five dollars Northwind Video made came from late fees on DVDs.
+
+[clear, confident] Customers hated the fees. But the fees paid the rent.
+
+[serious] So when a rival offered no late fees at all, Northwind said no.
+
+[slow, final] A fee it couldn't keep. And couldn't drop.

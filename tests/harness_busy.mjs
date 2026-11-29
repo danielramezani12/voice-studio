@@ -1,0 +1,53 @@
+// Simulates Gemini overload (503) to test retries -> backup model -> offline fallback in Voice Studio.
+import fs from "node:fs";
+import vm from "node:vm";
+const [, , htmlPath, srcPath, scenario] = process.argv;
+const html = fs.readFileSync(htmlPath, "utf8");
+const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+const els = {};
+const el = (id) => els[id] ??= { id, value: "", checked: false, textContent: "", innerHTML: "", hidden: false, disabled: false, className: "", dataset: {}, style: {}, appendChild() {}, querySelector() { return el(id + "_q"); }, select() {}, addEventListener() {} };
+el("fullStory").checked = true; el("kind").value = "auto"; el("partMin").value = "1.5";
+el("key").value = "FAKE"; el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
+el("src").value = fs.readFileSync(srcPath, "utf8");
+const calls = [];
+const goodText = (body) => {
+  // return the skeleton with every block given the base style (valid output)
+  const sk = body.contents[0].parts[0].text.split("<<<\n")[1].split("\n>>>")[0];
+  const out = [];
+  for (const line of sk.split("\n")) {
+    if (line.startsWith("===")) { out.push(line, "# style: calm documentary narrator, unhurried"); continue; }
+    if (line.trim()) out.push(line.replace(/^\[[^\]]+\]\s*/, "").replace(/\bDVDs\b/, "D-V-Ds"));
+  }
+  return out.join("\n");
+};
+const fakeFetch = async (url, opt = {}) => {
+  const model = (url.match(/models\/([^:?]+):/) || [])[1];
+  if (/\/models\?/.test(url)) {
+    calls.push("LIST");
+    return { ok: true, status: 200, json: async () => ({ models: [
+      { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-3.8-flash-tts", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-3.5-flash", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-4-argon", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/text-embedding-005", supportedGenerationMethods: ["embedContent"] },
+    ] }) };
+  }
+  calls.push(model);
+  const busy = scenario === "all-busy" || (scenario === "main-busy" && model === "gemini-3.8-flash");
+  if (busy) return { ok: false, status: 503, text: async () => '{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}' };
+  const body = JSON.parse(opt.body);
+  return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: goodText(body) }] } }] }) };
+};
+const ctx = { console, fetch: fakeFetch, atob, Blob, URL, crypto, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
+  document: { getElementById: el, createElement: () => el("t" + Math.random()), body: { appendChild() {} } },
+  localStorage: { getItem: () => null, setItem() {} }, navigator: {}, window: {} };
+vm.createContext(ctx);
+vm.runInContext(code + "\n;globalThis.__run = run;", ctx);
+// the page restores saved values on start; set the test inputs afterwards
+el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE";
+el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
+await ctx.__run(true);
+console.log(`scenario=${scenario}`);
+console.log("calls:", calls.join(" "));
+console.log("status:", els.convStatus.className, "|", els.convStatus.textContent.replace(/\n/g, " / "));
+console.log("output parts:", (els.out.value.match(/^=== .*/gm) || []).join(", "), "| blocks:", (els.out.value.match(/^# style:/gm) || []).length);
