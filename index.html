@@ -125,6 +125,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
     </div>
     <p class="hint">برچسب های <span class="ltr">{c12}</span>، یادداشت های <span class="ltr">[VISUAL: …]</span>، تیترها، شماره پاراگراف ها و <span class="ltr">**(analysis)**</span> خودکار حذف می شوند. کلمات متن عوض نمی شوند؛ فقط بلوک بندی، style، تگ ها و علامت گذاری اضافه می شود.</p>
     <p class="status" id="convStatus" hidden></p>
+    <div class="row"><button class="primary" id="btnRetry" hidden>تلاش دوباره</button></div>
   </section>
 
   <section>
@@ -162,6 +163,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
     <p class="status" id="audioStatus" hidden></p>
+    <div class="row"><button class="primary" id="btnAudioRetry" hidden>تلاش دوباره (فقط بخش های ساخته نشده)</button></div>
     <div class="parts" id="parts"></div>
     <details>
       <summary>تنظیمات مدل</summary>
@@ -179,7 +181,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29b";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29c";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const WPM_LONG = 145, WPM_SHORT = 150, SHORT_MAX = 59;
@@ -424,21 +426,28 @@ SCRIPT
 async function gemini(model, body) {
   const key = $("key").value.trim();
   if (!key) throw new UserError("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
-  let last = "";
+  let last = "", lastCode = "";
   const waits = [10, 20, 40, 60];            // seconds between attempts; 5 attempts in total
   const tries = waits.length + 1;
+  const t0 = Date.now();
+  // Live status, refreshed every second: attempt, last error, what we are waiting for, total time.
+  const show = (phase) => { progress.render = () => status(noteTarget, "info", `${progress.label ? progress.label + "\n" : ""}${phase()} · مدل ${model} · کل زمان: ${fa(fmt((Date.now() - t0) / 1000))}`); progress.render(); };
+  const tick = setInterval(() => progress.render && progress.render(), 1000);
+  try {
   for (let attempt = 1; attempt <= tries; attempt++) {
     let res;
+    const sent = Date.now();
+    show(() => `تلاش ${fa(attempt)} از ${fa(tries)}${lastCode ? ` (تلاش قبلی: ${lastCode})` : ""} · در انتظار پاسخ Gemini: ${fa(fmt((Date.now() - sent) / 1000))}`);
     try {
       res = await fetch(API + encodeURIComponent(model) + ":generateContent", {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body),
       });
     } catch (e) {
-      last = "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران همه درخواست های Google API فقط با VPN کار می کنند.";
-      if (attempt < 3) { await note(`${last} تلاش دوباره تا ۱۰ ثانیه دیگر (${attempt}/3) ...`); await sleep(10000); continue; }
-      throw new UserError(last);
+      last = "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران همه درخواست های Google API فقط با VPN کار می کنند."; lastCode = "اتصال برقرار نشد";
+      if (attempt < 3) { await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show); continue; }
+      const err = new UserError(`${last}\nکار بعد از ${fa(attempt)} تلاش متوقف شد. VPN را بررسی کنید و «تلاش دوباره» را بزنید.`); err.retry = true; throw err;
     }
-    if (res.ok) return res.json();
+    if (res.ok) return await res.json();
     const detail = (await res.text()).slice(0, 400);
     if (/location is not supported/i.test(detail)) throw new UserError("گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره امتحان کنید.");
     const hints = {
@@ -448,32 +457,26 @@ async function gemini(model, body) {
       404: "مدل پیدا نشد (404). نام مدل احتمالا عوض شده؛ نام درست را از Google AI Studio بردارید و در «تنظیمات مدل» بگذارید.",
     };
     if (hints[res.status]) throw new UserError(hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200));
-    last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini الان شلوغ اند (503)." : `خطای سرور (${res.status}).`;
-    if (attempt < tries) { const w = waits[attempt - 1]; await note(`${last} تلاش دوباره تا ${w} ثانیه دیگر (${attempt}/${tries}) ...`); await sleep(w * 1000); }
+    last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
+    lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : res.status === 429 ? "، سقف استفاده" : "");
+    if (attempt < tries) await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show);
   }
-  const err = new UserError(last + " بعدا دوباره امتحان کنید.");
-  err.busy = true;                         // Google-side overload: worth trying another model
+  const err = new UserError(`${last}\nGemini بعد از ${fa(tries)} تلاش جواب نداد و کار متوقف شد. «تلاش دوباره» را بزنید یا چند دقیقه بعد امتحان کنید.`);
+  err.busy = true; err.retry = true;      // Google-side overload: worth trying another model, then the user retries
   throw err;
+  } finally { clearInterval(tick); progress.render = null; }
 }
+const progress = { label: "", render: null };   // label: what is being made (shown above the attempt line)
+async function waitWithCountdown(sec, attempt, tries, code, show) {
+  const until = Date.now() + sec * 1000;
+  show(() => `تلاش ${fa(attempt)} از ${fa(tries)}، ${code} · تلاش بعدی تا ${fa(Math.max(0, Math.ceil((until - Date.now()) / 1000)))} ثانیه دیگر`);
+  await sleep(sec * 1000);
+}
+const fa = (x) => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 class UserError extends Error {}
 
-// When the chosen text model stays busy, look for another text model this key can use.
-async function backupTextModel(current) {
-  try {
-    const res = await fetch(API.replace(/\/models\/$/, "/models?pageSize=200"), { headers: { "x-goog-api-key": $("key").value.trim() } });
-    if (!res.ok) return null;
-    const names = ((await res.json()).models || [])
-      .filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
-      .map(m => (m.name || "").replace(/^models\//, ""))
-      .filter(n => /^gemini-/.test(n) && n !== current && !/tts|image|embed|audio|live|robot|preview-\d|exp/.test(n));
-    const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-    const rank = (n) => (/-flash$/.test(n) ? 3 : /-pro$/.test(n) ? 2 : /flash/.test(n) ? 1 : 0) * 100 + ver(n);
-    return names.sort((a, b) => rank(b) - rank(a))[0] || null;
-  } catch { return null; }
-}
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let noteTarget = "convStatus";
-async function note(msg) { status(noteTarget, "info", msg); }
 
 // Map an old mood hint ("dry irony", "slow, final") to the closest palette style.
 function paletteFor(hint) {
@@ -617,45 +620,27 @@ async function run(useGemini) {
   if (!s.parts.length) return status("convStatus", "err", "متنی برای خواندن پیدا نشد.");
   lastSkeleton = s.skeleton; store.set("skeleton", lastSkeleton);
   noteTarget = "convStatus";
-  const btns = [$("btnConvert"), $("btnOffline")]; btns.forEach(b => b.disabled = true);
-  let usedNote = "";
+  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry")]; btns.forEach(b => b.disabled = true);
+  $("btnRetry").hidden = true;
   try {
     let out;
     if (useGemini) {
-      const label = `${s.kind === "shorts" ? "Shorts" : "ویدیوی بلند"}: ${s.parts.length} بخش. Gemini در حال نوشتن styleها`;
-      const t0 = Date.now();
-      status("convStatus", "info", label + " ... (معمولا چند دقیقه طول می کشد)");
-      ticker = setInterval(() => {
-        if ($("convStatus").textContent.startsWith(label)) status("convStatus", "info", `${label} ... ${fmt((Date.now() - t0) / 1000)} (معمولا چند دقیقه طول می کشد؛ صفحه را نبندید)`);
-      }, 1000);
-      let model = $("textModel").value.trim();
+      // No automatic fallback: if Gemini does not answer after all attempts, stop and offer "Try again".
+      // The offline version runs only from its own button.
+      progress.label = `${s.kind === "shorts" ? "Shorts" : "ویدیوی بلند"}: ${fa(s.parts.length)} بخش · Gemini در حال نوشتن styleها (معمولا چند دقیقه؛ صفحه را نبندید)`;
+      const model = $("textModel").value.trim();
       const ask = async () => {
         const r = await gemini(model, { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{script}", s.skeleton) }] }], generationConfig: { temperature: 0.2 } });
         const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).map(p => p.text || "")).join("");
         return txt.trim().replace(/^```[a-z]*\s*\n/i, "").replace(/\n```\s*$/, "").trim();
       };
-      try {
-        out = await ask();
-      } catch (e) {
-        if (!e.busy) throw e;
-        // 1) another text model, 2) the offline version, so the user never ends up with nothing
-        const backup = await backupTextModel(model);
-        if (backup) {
-          status("convStatus", "info", `مدل ${model} شلوغ است؛ با مدل پشتیبان ${backup} امتحان می شود ...`);
-          model = backup;
-          try { out = await ask(); usedNote = `\n(مدل اصلی شلوغ بود؛ با مدل پشتیبان ${backup} آماده شد.)`; } catch (e2) { if (!e2.busy) throw e2; }
-        }
-        if (!out) {
-          out = offlineStyles(s.skeleton);
-          usedNote = "\nسرورهای Gemini شلوغ بودند، برای همین نسخه بدون اینترنت آماده شد. این نسخه قابل استفاده است؛ اگر نسخه Gemini را می خواهید، چند دقیقه بعد دوباره «آماده کن» را بزنید.";
-        }
-      }
-      if (check(s.skeleton, out).errors.length && !usedNote.includes("بدون اینترنت")) {
-        status("convStatus", "info", "نتیجه اول قوانین را کامل رعایت نکرد؛ یک بار دیگر ...");
+      out = await ask();
+      if (check(s.skeleton, out).errors.length) {
+        progress.label = "نتیجه اول قوانین را کامل رعایت نکرد؛ یک بار دیگر از Gemini خواسته می شود";
         try {
           const again = await ask();
           if (check(s.skeleton, again).errors.length < check(s.skeleton, out).errors.length) out = again;
-        } catch (e3) { if (!e3.busy) throw e3; }
+        } catch (e3) { if (!e3.retry) throw e3; }       // keep the first answer if the second try gets no reply
       }
     } else {
       out = offlineStyles(s.skeleton);
@@ -664,14 +649,14 @@ async function run(useGemini) {
     $("out").value = header + out + "\n"; store.set("out", $("out").value);
     const r = check(s.skeleton, $("out").value); renderChecks(r);
     const oldNote = s.oldStyle ? `\nاسکریپت دارای تگ یا style تشخیص داده شد: ${s.removed.length} خط دستورالعمل یا توضیح حذف شد (گفته نمی شود)، styleها به فهرست ثابت تبدیل شدند و براکت های مربعی پاک شدند.` : "";
-    const offlineFallback = usedNote.includes("بدون اینترنت");
-    status("convStatus", r.errors.length || offlineFallback ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${s.parts.length} بخش (${useGemini && !offlineFallback ? "Gemini" : "بدون اینترنت"}).`) + usedNote + oldNote);
+    status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${s.parts.length} بخش (${useGemini ? "Gemini" : "بدون اینترنت"}).`) + oldNote);
     resetParts();
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
-  } finally { clearInterval(ticker); btns.forEach(b => b.disabled = false); }
+    if (e.retry) $("btnRetry").hidden = false;
+  } finally { progress.label = ""; btns.forEach(b => b.disabled = false); }
 }
-let ticker = null;
+$("btnRetry").onclick = () => run(true);
 /* Self-update: "Prepare" first checks whether a newer copy of this page is online. If so it
    reloads the latest version (bypassing the 10-minute cache) and continues automatically.
    The pasted text and settings are already saved in this browser, so nothing is lost. */
@@ -755,13 +740,13 @@ async function makeAudio(only, overwrite) {
   if (r.errors.length) { renderChecks(r); return status("audioStatus", "err", "اسکریپت هنوز خطا دارد (بخش ۲)."); }
   noteTarget = "audioStatus";
   const parts = r.parts.filter(p => !only || only.includes(p.name));
-  $("btnAudio").disabled = true;
+  $("btnAudio").disabled = true; $("btnAudioRetry").hidden = true; lastAudioJob = [only, overwrite];
   let done = 0;
   try {
     for (const p of parts) {
       if (audio[p.name] && !overwrite) { done++; continue; }
       const row = $("part-" + p.name); if (row) row.dataset.s = "work";
-      status("audioStatus", "info", `در حال ساخت ${p.name}.wav (${done + 1} از ${parts.length}) ...`);
+      progress.label = `ساخت ${p.name}.wav (${fa(done + 1)} از ${fa(parts.length)})`;
       const body = {
         contents: [{ role: "user", parts: p.blocks.map(b => ({ text: b.text.join(" "), ...(b.style ? { speechMetadata: { style: b.style } } : {}) })) }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice: VOICE } } },
@@ -783,10 +768,14 @@ async function makeAudio(only, overwrite) {
     const saved = dirHandle ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : " برای ذخیره، دکمه Save هر بخش را بزنید (یا اول پوشه را انتخاب کنید).";
     status("audioStatus", "ok", `تمام شد: ${done} فایل.${saved}\nگوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا Enceladus باشد، اسم ها درست تلفظ شده باشند.`);
   } catch (e) {
-    status("audioStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
-  } finally { $("btnAudio").disabled = false; $("bar").style.width = "0"; renderPartRows(r.parts); }
+    status("audioStatus", "err", (e instanceof UserError ? e.message : "خطا: " + (e.message || e)) + (done ? `\n${fa(done)} فایلی که ساخته شده بود سر جایش است.` : ""));
+    if (e.retry) $("btnAudioRetry").hidden = false;
+  } finally { progress.label = ""; $("btnAudio").disabled = false; $("bar").style.width = "0"; renderPartRows(r.parts); }
 }
 $("btnAudio").onclick = () => makeAudio(null, false);
+let lastAudioJob = [null, false];
+// Retry the same job; parts already made are skipped (a single Regenerate retries just that part).
+$("btnAudioRetry").onclick = () => makeAudio(lastAudioJob[0], lastAudioJob[0] ? lastAudioJob[1] : false);
 
 /* ------------------------------------------------------------ post-processing (in the browser, after generation) */
 // Every generated file keeps its raw version; the saved file is postProcess(raw), so a settings change can redo it.

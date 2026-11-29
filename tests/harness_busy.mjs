@@ -1,4 +1,5 @@
-// Simulates Gemini overload (503) to test retries -> backup model -> offline fallback in Voice Studio.
+// Simulates Gemini overload (503): retries with a live status, then stop with a "Try again" button (never an automatic offline version).
+// Scenarios: ok | all-busy (every call 503) | busy-then-ok (two 503s, then an answer)
 import fs from "node:fs";
 import vm from "node:vm";
 const [, , htmlPath, srcPath, scenario] = process.argv;
@@ -33,7 +34,8 @@ const fakeFetch = async (url, opt = {}) => {
     ] }) };
   }
   calls.push(model);
-  const busy = scenario === "all-busy" || (scenario === "main-busy" && model === "gemini-3.8-flash");
+  const n = calls.filter(c => c !== "LIST").length;
+  const busy = scenario === "all-busy" || (scenario === "busy-then-ok" && n <= 2);
   if (busy) return { ok: false, status: 503, text: async () => '{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}' };
   const body = JSON.parse(opt.body);
   return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: goodText(body) }] } }] }) };
@@ -43,6 +45,9 @@ const ctx = { console, fetch: fakeFetch, atob, Blob, URL, crypto, setTimeout: (f
   localStorage: { getItem: () => null, setItem() {} }, navigator: {}, window: {} };
 vm.createContext(ctx);
 vm.runInContext(code + "\n;globalThis.__run = run;", ctx);
+// record every status line shown to the user
+const shown = [];
+let convText = ""; Object.defineProperty(el("convStatus"), "textContent", { get: () => convText, set: (v) => { convText = v; shown.push(v); } });
 // the page restores saved values on start; set the test inputs afterwards
 el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE";
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
@@ -50,4 +55,8 @@ await ctx.__run(true);
 console.log(`scenario=${scenario}`);
 console.log("calls:", calls.join(" "));
 console.log("status:", els.convStatus.className, "|", els.convStatus.textContent.replace(/\n/g, " / "));
+console.log("retry button shown:", el("btnRetry").hidden === false);
+console.log("offline used:", /بدون اینترنت\)/.test(els.convStatus.textContent) || false);
+const live = shown.filter(t => /تلاش .* از ۵/.test(t));
+console.log("live status samples:"); [...new Set(live.map(t => t.split("\n").pop().replace(/کل زمان: .*/, "")))].slice(0, 6).forEach(t => console.log("   " + t));
 console.log("output parts:", (els.out.value.match(/^=== .*/gm) || []).join(", "), "| blocks:", (els.out.value.match(/^# style:/gm) || []).length);
