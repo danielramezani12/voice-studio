@@ -94,7 +94,8 @@ const r1 = api.check("", el("out").value);
 ok(r1.pending.join() === "3" && r1.errors.length === 0, `only part 3 is NOT READY, no errors (pending: ${r1.pending})`);
 ok(!/بدون اینترنت\)/.test(el("convStatus").textContent), "no automatic offline version");
 ok(shown.some(t => t.startsWith(`بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style\nتلاش ۲ از ۵`)), `progress: «بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style» + attempt line`);
-ok(shown.some(t => t.startsWith(`بخش ۱ از ${fa(names.length)} (1.wav): در حال ساخت صدا\n`)), `progress: «بخش ۱ از ${fa(names.length)} (1.wav): در حال ساخت صدا»`);
+ok(shown.some(t => t.startsWith(`بخش ۱ از ${fa(names.length)} (northwind-long-1.wav): در حال ساخت صدا\n`)), `progress: «بخش ۱ از ${fa(names.length)} (northwind-long-1.wav): در حال ساخت صدا»`);
+ok(/northwind-long-1\.wav<\/td>/.test(el("summary").innerHTML), "long files are named <episode>-long-1.wav ...");
 // speed: audio of part 1 is made while later parts are still being styled (the two steps overlap)
 const firstTts = seq.indexOf("a:1"), lastText = seq.lastIndexOf(`t:${names.at(-1)}`);
 ok(firstTts >= 0 && firstTts < lastText, `audio starts before the styles are finished (1.wav request #${firstTts}, last style request #${lastText})`);

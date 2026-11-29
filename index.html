@@ -64,8 +64,8 @@ ul.list { margin: 0; padding-inline-start: 18px; font-size: .85rem; }
 ul.list li { margin: 2px 0; }
 .ltr { direction: ltr; unicode-bidi: isolate; }
 .parts { display: flex; flex-direction: column; gap: 8px; }
-.part { display: grid; grid-template-columns: 90px minmax(0,1fr); gap: 4px 12px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; background: var(--bg); }
-.part .nm { font: 600 .85rem var(--mono); direction: ltr; }
+.part { display: grid; grid-template-columns: minmax(90px,max-content) minmax(0,1fr); gap: 4px 12px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; background: var(--bg); }
+.part .nm { font: 600 .85rem var(--mono); direction: ltr; overflow-wrap: anywhere; }
 .part .meta { font: .75rem var(--mono); color: var(--dim); direction: ltr; text-align: left; }
 .part .ctl { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; direction: ltr; }
 .part audio { height: 32px; max-width: 100%; }
@@ -77,6 +77,10 @@ ul.list li { margin: 2px 0; }
 .tag.fail { color: var(--red); border: 1px solid rgba(255,59,78,.5); }
 details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.hist { border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.hist.last { border-color: rgba(46,229,157,.45); }
+.hist .hh { font-size: .88rem; }
+.hist .hf { font: .78rem var(--mono); direction: ltr; text-align: left; overflow-wrap: anywhere; color: var(--cyan); }
 table.sum { width: 100%; border-collapse: collapse; font-size: .82rem; direction: rtl; }
 table.sum th, table.sum td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: right; vertical-align: top; }
 table.sum th { color: var(--dim); font-weight: 500; }
@@ -192,13 +196,20 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     </details>
   </section>
 
+  <section>
+    <h2><span class="n">4</span>تاریخچه کارها</h2>
+    <p class="hint">هر بار «آماده کن» با تاریخ و ساعت اینجا ثبت می شود: متن، اسکریپت آماده و نام فایل های ذخیره شده. با وارد کردن متن جدید، کارهای قبلی حذف نمی شوند؛ فقط وقتی خودتان «حذف» را بزنید. تاریخچه فقط در همین مرورگر است.</p>
+    <div id="history"></div>
+    <div class="row"><button id="btnHistClear" hidden>حذف همه تاریخچه</button></div>
+  </section>
+
 </div>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29f";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29g";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -454,7 +465,13 @@ function structure(text) {
     return { kind, parts, skeleton, removed, oldStyle: true };
   }
   kind = $("kind").value === "auto" ? (detectShorts(text) ? "shorts" : "long") : $("kind").value;
-  const parts = kind === "shorts" ? parseShorts(text) : parseLong(text);
+  let parts = kind === "shorts" ? parseShorts(text) : parseLong(text);
+  // Auto: a plain text that is one short part (no "## Short" heading) is a Short, not part 1 of a long video,
+  // so its file gets a Short name and never replaces a long video's file.
+  if (kind === "long" && $("kind").value === "auto" && parts.length === 1 && wordsIn(parts[0].paras.flat().join(" ")) <= 170) {
+    kind = "shorts"; parts = [{ name: "short1", paras: parts[0].paras }];
+    if ($("fullStory").checked && !parts[0].paras.flat().join(" ").toLowerCase().includes(FULL_STORY.toLowerCase().slice(0, -1))) parts[0].paras.push([FULL_STORY]);
+  }
   const skeleton = parts.map(p => `=== ${p.name}\n` + p.paras.map(ls => ls.join("\n")).join("\n\n")).join("\n\n");
   return { kind, parts, skeleton, removed, oldStyle: false };
 }
@@ -728,7 +745,7 @@ function pendingChunk(sk, why) {
    with, so the narrator sounds the same across parts. If the answer breaks a rule, only that part is
    asked again. A part that still fails is marked NOT READY (never filled in offline). */
 const timing = {};       // name -> { style: {sec, tries, wait}, audio: {sec, tries, wait} }: where the time went
-const job = { t0: 0, end: 0 };   // the whole job, from "Prepare" to the last file
+const job = { t0: 0, end: 0, hid: 0 };   // hid: id of this job's history entry   // the whole job, from "Prepare" to the last file
 function thinkingConfig(model) { return $("thinking").value !== "default" && !thinkingRejected.has(model) ? { thinkingConfig: { thinkingLevel: "low" } } : {}; }
 async function stylePart(sk, i, n, prevStyle, isShort) {
   const name = sk.split("\n")[0].slice(3).trim();
@@ -816,6 +833,7 @@ async function run(useGemini) {
   let auto = false, audioJob = null, feed = null;
   for (const k in timing) delete timing[k];
   job.t0 = Date.now(); job.end = 0;
+  histStart(s.kind, names);
   try {
     let chunks, failed = [];
     const t0 = Date.now();
@@ -836,10 +854,12 @@ async function run(useGemini) {
     else status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${kindLabel} (بدون اینترنت).`) + oldNote);
     if (!audioJob) renderPartRows(r.parts);
     $("btnRetry").hidden = !failed.length;
+    histUpdate({ out: $("out").value, state: failed.length ? `style: ${fa(names.length - failed.length)} از ${fa(names.length)} بخش آماده شد` : "style همه بخش ها آماده شد" });
     auto = !useGemini && $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
     if (e.retry) $("btnRetry").hidden = false;
+    histUpdate({ out: $("out").value, state: "متوقف شد: " + String(e.message || e).split("\n")[0].slice(0, 120) });
   } finally { if (feed) feed.close(); lock(-1); renderChecks(check(lastSkeleton, $("out").value)); }
   if (audioJob) await audioJob;
   else if (auto) await makeAudio(null, false);
@@ -860,6 +880,7 @@ async function retryStyles() {
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
     const r = check(lastSkeleton && splitParts(lastSkeleton).size === names.length ? lastSkeleton : "", $("out").value); renderChecks(r);
     status("convStatus", failed.length || r.errors.length ? "warn" : "ok", styleSummary(todo, failed, t0, "تلاش دوباره"));
+    histUpdate({ out: $("out").value });
     if (!audioJob) renderPartRows(r.parts);
     $("btnRetry").hidden = !failed.length;
   } catch (e) {
@@ -927,8 +948,8 @@ async function saveAll() {
   if (!(await ensureFolder(true))) return status("audioStatus", "warn", "پوشه ای انتخاب نشد؛ فایل ها ذخیره نشدند.");
   const names = Object.keys(audio).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   let n = 0;
-  for (const k of names) { try { const fh = await dirHandle.getFileHandle(k + ".wav", { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
-  status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${dirHandle.name}» ذخیره شد: ${names.map(k => k + ".wav").join("، ")}`);
+  for (const k of names) { try { const fh = await dirHandle.getFileHandle(await assignName(k), { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
+  status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${dirHandle.name}» ذخیره شد: ${names.map(fileOf).join("، ")}`); histFiles();
 }
 async function folderReady() { try { return !!dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) === "granted"; } catch { return false; } }
 // interactive = called right after a click: may ask for permission or open the folder picker.
@@ -948,6 +969,8 @@ $("btnFolder").onclick = async () => {
 function resetParts() {
   for (const k in audio) { URL.revokeObjectURL(audio[k].url); delete audio[k]; }
   for (const k in audioFail) delete audioFail[k];
+  for (const k in fileNames) delete fileNames[k];
+  longBase = "";
   const r = check("", $("out").value); renderPartRows(r.parts);
 }
 const partWords = (p) => wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
@@ -958,7 +981,7 @@ function renderPartRows(parts) {
     if (p.pending || audioFail[p.name]) el.dataset.s = "fail";
     const a = audio[p.name];
     const w = partWords(p);
-    el.innerHTML = `<div class="nm">${p.name}.wav</div><div class="meta">${p.blocks.length} blocks · ${w} words · ~${fmt(w / wpmEst(p.name) * 60)}</div><div class="ctl"></div>`;
+    el.innerHTML = `<div class="nm">${escapeHtml(fileOf(p.name))}</div><div class="meta">${p.blocks.length} blocks · ${w} words · ~${fmt(w / wpmEst(p.name) * 60)}</div><div class="ctl"></div>`;
     const ctl = el.querySelector(".ctl");
     const b = document.createElement("button"); b.className = "small"; b.textContent = a ? "Regenerate" : "Generate"; b.disabled = !!p.pending;
     b.onclick = async () => { await ensureFolder(true); makeAudio([p.name], true); }; ctl.appendChild(b);
@@ -966,7 +989,7 @@ function renderPartRows(parts) {
     else if (audioFail[p.name] && !a) { const t = document.createElement("span"); t.innerHTML = `<span class="tag fail">ناموفق</span>`; ctl.appendChild(t); }
     if (a) {
       const au = document.createElement("audio"); au.controls = true; au.src = a.url; ctl.appendChild(au);
-      const d = document.createElement("button"); d.className = "small"; d.textContent = "Save"; d.onclick = () => saveFile(p.name + ".wav", a.blob, true); ctl.appendChild(d);
+      const d = document.createElement("button"); d.className = "small"; d.textContent = "Save"; d.onclick = async () => { await saveFile(await assignName(p.name), a.blob, true); renderPartRows(check("", $("out").value).parts); histFiles(); }; ctl.appendChild(d);
       const t = document.createElement("span"); t.innerHTML = qcTag(p, a); ctl.appendChild(t);
     }
     box.appendChild(el);
@@ -1011,12 +1034,12 @@ function renderSummary(parts) {
   let total = 0, good = 0, warn = 0, bad = 0;
   const rows = parts.map(p => {
     const a = audio[p.name];
-    if (p.pending) { bad++; return `<tr class="fail"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>style آماده نیست: ${escapeHtml(p.pending)}</td></tr>`; }
-    if (!a) { if (audioFail[p.name]) bad++; return `<tr class="${audioFail[p.name] ? "fail" : "warn"}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>${audioFail[p.name] ? "ناموفق: " + escapeHtml(audioFail[p.name]) : "هنوز ساخته نشده"}</td></tr>`; }
+    if (p.pending) { bad++; return `<tr class="fail"><td class="n">${escapeHtml(fileOf(p.name))}</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>style آماده نیست: ${escapeHtml(p.pending)}</td></tr>`; }
+    if (!a) { if (audioFail[p.name]) bad++; return `<tr class="${audioFail[p.name] ? "fail" : "warn"}"><td class="n">${escapeHtml(fileOf(p.name))}</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>${audioFail[p.name] ? "ناموفق: " + escapeHtml(audioFail[p.name]) : "هنوز ساخته نشده"}</td></tr>`; }
     const { lvl, msgs } = partReport(p, a), i = a.info || {};
     total += a.seconds; if (lvl === "ok") good++; else if (lvl === "warn") warn++; else bad++;
     const speed = i.wpmBefore ? (i.stretch > 1.005 ? `${Math.round(i.wpmBefore)} → ${Math.round(i.wpmAfter)}` : `${Math.round(i.wpmBefore)}`) : "—";
-    return `<tr class="${lvl}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">${a.seconds.toFixed(1)}</td><td class="n">${speed}</td><td class="n">${i.pauses || 0}</td><td class="n">${timeCell(p.name)}</td><td>${lvl === "ok" ? "سالم" + (msgs.length ? " · " + escapeHtml(msgs.join(" · ")) : "") : escapeHtml(msgs.join(" · "))}</td></tr>`;
+    return `<tr class="${lvl}"><td class="n">${escapeHtml(fileOf(p.name))}</td><td class="n">${a.seconds.toFixed(1)}</td><td class="n">${speed}</td><td class="n">${i.pauses || 0}</td><td class="n">${timeCell(p.name)}</td><td>${lvl === "ok" ? "سالم" + (msgs.length ? " · " + escapeHtml(msgs.join(" · ")) : "") : escapeHtml(msgs.join(" · "))}</td></tr>`;
   }).join("");
   box.innerHTML = `<h2 style="margin:8px 0">خلاصه</h2><div class="sumwrap"><table class="sum"><thead><tr><th>فایل</th><th>ثانیه</th><th>سرعت (کلمه در دقیقه، بدون مکث)</th><th>مکث کوتاه شده</th><th title="زمان نوشتن style + زمان ساخت صدا؛ داخل پرانتز: تعداد تلاش ها و انتظار بین تلاش ها">زمان ساخت (style + صدا)</th><th>وضعیت</th></tr></thead><tbody>${rows}</tbody>`
     + `<tfoot><tr><td>جمع</td><td class="n">${fmt(total)}</td><td colspan="4">${jobTimeLine()}${fa(good)} سالم · ${fa(warn)} با هشدار · ${fa(bad)} خطا یا ناموفق، از ${fa(parts.length)} فایل</td></tr></tfoot></table></div>`;
@@ -1065,7 +1088,7 @@ async function makeAudio(only, overwrite, feed) {
       r = check("", $("out").value);
       const p = r.parts.find(x => x.name === name);
       if (!p || p.pending) { k--; continue; }
-      const head = `بخش ${fa(k + 1)} از ${fa(feed.total())} (${p.name}.wav)`;
+      const head = `بخش ${fa(k + 1)} از ${fa(feed.total())} (${fileOf(p.name)})`;
       if (netFails >= 2) { audioFail[p.name] = "اتصال به گوگل قطع بود"; failed.push(p.name); continue; }
       const row = $("part-" + p.name); if (row) row.dataset.s = "work";
       try {
@@ -1073,7 +1096,7 @@ async function makeAudio(only, overwrite, feed) {
         if (audio[p.name]) URL.revokeObjectURL(audio[p.name].url);
         audio[p.name] = { ...a, url: URL.createObjectURL(a.blob) };
         delete audioFail[p.name]; netFails = 0; made++;
-        if (toFolder) await saveFile(p.name + ".wav", a.blob, false);
+        if (toFolder) { await saveFile(await assignName(p.name), a.blob, false); histFiles(); }
       } catch (e) {
         if (e.fatal || !(e instanceof UserError)) { stopped = e instanceof UserError ? e.message : "خطا: " + (e.message || e); audioFail[p.name] = stopped.split("\n")[0]; failed.push(p.name); break; }
         netFails = e.network ? netFails + 1 : 0;
@@ -1087,6 +1110,10 @@ async function makeAudio(only, overwrite, feed) {
   const pending = r.pending.length && !only ? `\nبخش های ${r.pending.join("، ")} style ندارند و ساخته نشدند (در بخش ۱ «تلاش دوباره»).` : "";
   if (stopped) status("audioStatus", "err", `${stopped}\nکار متوقف شد. ${fa(made)} فایل ساخته شد.`);
   else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (صدا ${fa(fmt((Date.now() - t0) / 1000))} · کل کار ${fa(fmt((job.end - job.t0) / 1000))}): ${fa(made)} از ${fa(k)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
+  if (!job.hid) histStart(r.parts.every(p => /^short/i.test(p.name)) ? "shorts" : "long", r.parts.map(p => p.name));
+  const made2 = Object.keys(audio).length, all = r.parts.length;
+  histUpdate({ out: $("out").value, sec: Math.round((job.end - job.t0) / 1000), folder: toFolder ? dirHandle.name : "", files: toFolder ? [...new Set(Object.values(fileNames))] : [],
+    state: stopped ? "متوقف شد: " + stopped.split("\n")[0].slice(0, 120) : `صدا: ${fa(made2)} از ${fa(all)} فایل ساخته شد` + (toFolder ? "" : " (در پوشه ذخیره نشد)") + (failed.length ? ` · ناموفق: ${failed.map(fileOf).join("، ")}` : "") });
   lastAudioFailed = failed;
   $("btnAudioRetry").hidden = !failed.length;
   $("btnSaveAll").hidden = toFolder || !window.showDirectoryPicker || !Object.keys(audio).length;
@@ -1245,11 +1272,11 @@ async function reprocessAll() {
   if (!names.length || busy) return;
   const toFolder = await folderReady();
   for (const n of names) {
-    status("audioStatus", "info", `پردازش دوباره ${n}.wav ...`);
+    status("audioStatus", "info", `پردازش دوباره ${fileOf(n)} ...`);
     const a = audio[n], { blob, info } = await postProcess(a.raw, a.words);
     URL.revokeObjectURL(a.url);
     Object.assign(a, { blob, info, url: URL.createObjectURL(blob), seconds: await wavSeconds(blob) });
-    if (toFolder) await saveFile(n + ".wav", blob, false);
+    if (toFolder) await saveFile(await assignName(n), blob, false);
   }
   const parts = check("", $("out").value).parts; renderPartRows(parts); renderSummary(parts);
   status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (toFolder ? ` فایل های پوشه «${dirHandle.name}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
@@ -1290,8 +1317,95 @@ async function saveFile(name, blob, interactive) {
   download(blob, name);
 }
 function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+/* File names: long parts "long-1.wav" .. "long-7.wav", Shorts "short-1.wav", "short-2.wav" ... with the
+   episode name in front when it is filled in ("blockbuster-long-1.wav"). A Short always gets the next free
+   number in the folder, so a new Short never replaces an earlier Short or a long video's file. A name is
+   kept for the whole job, so Regenerate replaces the same file. */
+const fileNames = {};    // part name -> file name in this job
+function namePrefix() { const e = safeName(); return e ? e + "-" : ""; }
+function defaultFile(name) { const m = name.match(/^short(\d+)$/i); return m ? `${namePrefix()}short-${m[1]}.wav` : `${namePrefix()}long-${name}.wav`; }
+let longBase = "";       // "long", or "long2" ... when the folder already holds another long video
+function fileOf(name) { return fileNames[name] || defaultFile(name); }
+const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function assignName(name) {
+  if (fileNames[name]) return fileNames[name];
+  const pre = namePrefix();
+  const inFolder = async () => { const ks = []; if (await folderReady()) { try { for await (const k of dirHandle.keys()) ks.push(k); } catch {} } return ks; };
+  if (!/^short/i.test(name)) {
+    // a long video: long-1, long-2 ...; if the folder already holds another long video's files, long2-1, long2-2 ...
+    if (!longBase) {
+      const ks = await inFolder();
+      for (let n = 1; ; n++) { const b = pre + "long" + (n > 1 ? n : ""), re = new RegExp("^" + reEsc(b) + "-\\d+\\.wav$", "i"); if (!ks.some(k => re.test(k))) { longBase = b; break; } }
+    }
+    return (fileNames[name] = `${longBase}-${name}.wav`);
+  }
+  const key = "shortSeq:" + pre, re = new RegExp("^" + reEsc(pre) + "short-(\\d+)\\.wav$", "i");
+  let max = store.get(key, 0);
+  if (await folderReady()) {
+    max = 0;
+    try { for await (const k of dirHandle.keys()) { const m = k.match(re); if (m) max = Math.max(max, Number(m[1])); } } catch { max = store.get(key, 0); }
+  }
+  for (const n of Object.values(fileNames)) { const m = n.match(re); if (m) max = Math.max(max, Number(m[1])); }
+  store.set(key, max + 1);
+  return (fileNames[name] = `${pre}short-${max + 1}.wav`);
+}
 function safeName() { return ($("episode").value || "").trim().replace(/[^\w.-]+/g, "_"); }
 
+
+/* ------------------------------------------------------------ step 4: history (this browser only) */
+// Every "Prepare" adds an entry with date and time, the pasted text, the finished script and the saved file
+// names. Entries stay until the user deletes them; pasting a new text never removes an earlier one.
+const HIST_MAX = 100;
+function histList() { return store.get("history", []); }
+function histWrite(list) {
+  list = list.slice(0, HIST_MAX);
+  for (;;) {     // browser storage full: drop the oldest entries, never the newest
+    try { localStorage.setItem("br-vs:history", JSON.stringify(list)); return; }
+    catch { if (list.length <= 1) return; list = list.slice(0, -1); }
+  }
+}
+function histStart(kind, names) {
+  const e = { id: Date.now(), at: new Date().toISOString(), episode: ($("episode").value || "").trim(), kind, parts: names.length,
+    src: $("src").value, skeleton: lastSkeleton, out: "", files: [], folder: "", state: "در حال کار", sec: 0 };
+  job.hid = e.id; histWrite([e, ...histList()]); renderHistory();
+}
+function histUpdate(fields) {
+  if (!job.hid) return;
+  const list = histList(), e = list.find(x => x.id === job.hid);
+  if (!e) return;
+  Object.assign(e, fields); histWrite(list); renderHistory();
+}
+function histFiles() { histUpdate({ files: [...new Set(Object.values(fileNames))], folder: dirHandle ? dirHandle.name : "" }); }
+function faDate(iso) { try { return new Date(iso).toLocaleString("fa-IR", { dateStyle: "medium", timeStyle: "short" }); } catch { return iso; } }
+function renderHistory() {
+  const list = histList(), box = $("history");
+  $("btnHistClear").hidden = !list.length;
+  if (!list.length) { box.innerHTML = `<p class="hint">هنوز کاری ثبت نشده.</p>`; return; }
+  box.innerHTML = list.map((e, i) => `<div class="hist${i === 0 ? " last" : ""}">
+    <div class="hh"><b>${escapeHtml(faDate(e.at))}</b>${i === 0 ? ` <span class="tag ok">آخرین</span>` : ""} · ${escapeHtml(e.episode || "بدون نام")} · ${e.kind === "shorts" ? `Short (${fa(e.parts)} فایل)` : `ویدیوی بلند (${fa(e.parts)} بخش)`}${e.sec ? ` · کل کار ${fa(fmt(e.sec))}` : ""}</div>
+    <div class="hint">${escapeHtml(e.state || "")}${e.folder ? ` · پوشه «${escapeHtml(e.folder)}»` : ""}</div>
+    ${e.files?.length ? `<div class="hf">${e.files.map(escapeHtml).join(" · ")}</div>` : ""}
+    <div class="hint ltr" style="text-align:left">${escapeHtml((e.src || "").replace(/\s+/g, " ").slice(0, 140))}…</div>
+    <div class="row"><button class="small" data-open="${e.id}">باز کردن متن و اسکریپت</button><button class="small" data-del="${e.id}">حذف</button></div>
+  </div>`).join("");
+}
+$("history").onclick = (ev) => {
+  const t = ev.target, open = t?.dataset?.open, del = t?.dataset?.del;
+  if (del) { histWrite(histList().filter(x => String(x.id) !== del)); renderHistory(); return; }
+  if (!open) return;
+  const e = histList().find(x => String(x.id) === open);
+  if (!e || busy) return;
+  if (Object.keys(audio).length && !confirm("صداهای روی صفحه کنار می روند (فایل های ذخیره شده در پوشه می مانند). ادامه؟")) return;
+  $("src").value = e.src || ""; $("out").value = e.out || ""; $("episode").value = e.episode || "";
+  lastSkeleton = e.skeleton || ""; store.set("skeleton", lastSkeleton);
+  store.set("src", $("src").value); store.set("out", $("out").value); store.set("episode", $("episode").value);
+  job.hid = e.id;
+  resetParts(); renderChecks(check(lastSkeleton, $("out").value)); $("btnAudio").disabled = !$("out").value.trim();
+  status("convStatus", "ok", `کار ${faDate(e.at)} باز شد (${e.episode || "بدون نام"}).`);
+  window.scrollTo?.({ top: 0, behavior: "smooth" });
+};
+$("btnHistClear").onclick = () => { if (confirm("همه تاریخچه از این مرورگر حذف شود؟ (فایل های ذخیره شده در پوشه می مانند)")) { histWrite([]); renderHistory(); } };
+renderHistory();
 
 /* ------------------------------------------------------------ start */
 $("out").value = upgradeStyles($("out").value);

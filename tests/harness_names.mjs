@@ -1,0 +1,80 @@
+// File names and history: a Short pasted as plain text (no "## Short" heading) is a Short; Shorts get the
+// next free number in the folder (never replacing earlier files), long parts are long-1, long-2 ...;
+// every job is kept in the history with date and time until the user deletes it.
+import fs from "node:fs";
+import vm from "node:vm";
+const [, , htmlPath] = process.argv;
+const html = fs.readFileSync(htmlPath, "utf8");
+const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+const els = {};
+const mk = (id) => {
+  const o = { id, value: "", checked: false, hidden: false, disabled: false, className: "", dataset: {}, style: {}, children: [], innerHTML: "", textContent: "",
+    appendChild(c) { this.children.push(c); return c; }, querySelector() { return this._q ??= mk(id + "_q"); }, select() {}, addEventListener() {}, remove() {}, click() {} };
+  return o;
+};
+const el = (id) => els[id] ??= mk(id);
+let fails = 0;
+const ok = (cond, msg) => { console.log((cond ? "ok   " : "FAIL ") + msg); if (!cond) fails++; };
+const rate = 24000;
+function speechPcm(words) {           // ~200 wpm of tone bursts, short silences at the edges
+  const n = Math.round((0.5 + words / 200 * 60 + 0.8) * rate), x = new Int16Array(n);
+  for (let i = Math.round(0.5 * rate); i < n - Math.round(0.8 * rate); i++) x[i] = Math.round(9000 * Math.sin(i * 0.06) * (0.6 + 0.4 * Math.sin(i * 0.0011)));
+  return Buffer.from(x.buffer).toString("base64");
+}
+const fakeFetch = async (url, opt = {}) => {
+  const body = JSON.parse(opt.body), model = (url.match(/models\/([^:?]+):/) || [])[1];
+  let obj;
+  if (/tts/.test(model)) obj = { candidates: [{ content: { parts: [{ inlineData: { data: speechPcm(ctx.__api.wordsIn(body.contents[0].parts.map(p => p.text).join(" "))) } }] } }] };
+  else {
+    const sk = body.contents[0].parts[0].text.split("<<<\n")[1].split("\n>>>")[0], lines = sk.split("\n");
+    obj = { candidates: [{ content: { parts: [{ text: [lines[0], "# style: calm documentary narrator, slow unhurried pace", ...lines.slice(1).filter(l => l.trim())].join("\n") }] } }] };
+  }
+  return { ok: true, status: 200, text: async () => JSON.stringify(obj) };
+};
+// a folder that already holds two Shorts and part 1 of an earlier long video
+const folder = { "short-1.wav": "old", "short-2.wav": "old", "long-1.wav": "old" };
+const dir = { name: "03", queryPermission: async () => "granted", requestPermission: async () => "granted",
+  async *keys() { for (const k of Object.keys(folder)) yield k; },
+  async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { folder[n] = b; }, close: async () => {} }) }; } };
+const mem = {};
+const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: fakeFetch, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
+  document: { getElementById: el, createElement: () => mk("t" + Math.random()), body: { appendChild() {} } },
+  localStorage: { getItem: (k) => k in mem ? mem[k] : null, setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, confirm: () => true,
+  navigator: {}, window: { showDirectoryPicker: async () => dir }, location: { protocol: "file:", pathname: "/" } };
+ctx.window.showDirectoryPicker = async () => dir; ctx.showDirectoryPicker = ctx.window.showDirectoryPicker;
+vm.createContext(ctx);
+vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, setDir: (h) => { dirHandle = h; } };", ctx);
+const api = ctx.__api; api.setDir(dir);
+const set = (src, ep = "") => { el("src").value = src; el("episode").value = ep; };
+el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5"; el("fullStory").checked = true; el("autoAudio").checked = true;
+el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
+el("fixSpeed").checked = true; el("targetWpm").value = "150"; el("trimPauses").checked = true; el("maxPause").value = "0.8"; el("cleanEdges").checked = true;
+const short = "Everyone saw the price go up. Nobody saw the plan behind it. By spring, the stores were half empty, and the people who stayed home never came back.";
+const saved = () => Object.keys(folder).filter(k => folder[k] !== "old").sort();
+
+set(short); await api.run(true);
+ok(/^=== short1$/m.test(el("out").value), "plain text of one short part is a Short (=== short1), not part 1 of a long video");
+ok(folder["short-3.wav"] && folder["short-3.wav"] !== "old" && folder["short-1.wav"] === "old" && folder["short-2.wav"] === "old" && folder["long-1.wav"] === "old",
+  `first Short saved as short-3.wav; earlier short-1, short-2 and long-1 untouched (saved: ${saved().join(" ")})`);
+set(short.replace("spring", "summer")); await api.run(true);
+ok(folder["short-4.wav"] && folder["short-3.wav"] !== "old", `next Short saved as short-4.wav (saved: ${saved().join(" ")})`);
+set(short, "ep3"); await api.run(true);
+ok(folder["ep3-short-1.wav"], "with an episode name: ep3-short-1.wav");
+const long = fs.readFileSync(new URL("./fixtures/long_episode.txt", import.meta.url), "utf8");
+set(long); await api.run(true);
+const longs = saved().filter(k => /^long2-\d+\.wav$/.test(k));
+ok(longs.length >= 7 && folder["long-1.wav"] === "old" && folder["short-3.wav"] !== "old" && folder["short-4.wav"], `long parts saved as long2-1 .. long2-${longs.length} (the folder already had long-1.wav, kept); the Shorts are still there`);
+const h = api.histList();
+ok(h.length === 4 && h[0].kind === "long" && h[3].kind === "shorts", `history keeps every job, newest first (${h.length} entries)`);
+ok(h[3].files.join() === "short-3.wav" && h[2].files.join() === "short-4.wav" && h[0].files.length === longs.length && h[0].folder === "03", "history lists the saved file names and the folder");
+ok(h.every(e => e.at && e.src && e.out.includes("# style:") && e.sec >= 0), "each entry has date/time, the pasted text and the finished script");
+ok(/آخرین/.test(el("history").innerHTML) && (el("history").innerHTML.match(/class="hist/g) || []).length === 4, "history list on the page, the newest marked «آخرین»");
+// delete one entry: only that one goes
+el("history").onclick({ target: { dataset: { del: String(h[1].id) } } });
+ok(api.histList().length === 3 && !api.histList().some(e => e.id === h[1].id), "«حذف» removes only that entry");
+// open an earlier job: its text and script come back
+el("history").onclick({ target: { dataset: { open: String(h[3].id) } } });
+ok(el("src").value === short && /=== short1/.test(el("out").value), "«باز کردن» brings back an earlier job's text and script");
+console.log(fails ? `${fails} FAILED` : "all passed");
+process.exitCode = fails ? 1 : 0;
