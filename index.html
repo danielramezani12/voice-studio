@@ -98,21 +98,6 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
     </div>
     <p class="hint">کلید را در <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" style="color:var(--cyan)">aistudio.google.com ← Get API key</a> بسازید. همین یک کلید هم برای آماده کردن اسکریپت و هم برای ساخت صدا استفاده می شود. روی هر دستگاه یک بار وارد کنید. VPN باید روشن باشد.</p>
     <p class="status" id="keyStatus" hidden></p>
-    <details id="ghBox">
-      <summary>تاریخچه روی GitHub خصوصی (همگام بین همه دستگاه ها)</summary>
-      <div class="row" style="margin-top:10px">
-        <label for="ghRepo">مخزن خصوصی (owner/name)
-          <input type="text" id="ghRepo" placeholder="danielramezani12/voice-studio-history">
-        </label>
-        <label for="ghToken">توکن GitHub (فقط در همین مرورگر ذخیره می شود)
-          <input type="password" id="ghToken" autocomplete="off" placeholder="github_pat_...">
-        </label>
-        <button id="btnGhTest">تست اتصال</button>
-        <button id="btnGhClear">پاک کردن توکن</button>
-      </div>
-      <p class="hint">هر «آماده کن» یک پروژه جدید در این مخزن می سازد (متن، اسکریپت و صداها). مخزن حتما Private باشد و توکن فقط به همین یک مخزن دسترسی Contents داشته باشد.</p>
-      <p class="status" id="ghStatus" hidden></p>
-    </details>
   </section>
 
   <section>
@@ -155,12 +140,19 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 
   <section>
     <h2><span class="n">3</span>ساخت صدا (اختیاری)</h2>
-    <p class="hint">از همان کلید بخش ۰ استفاده می شود.</p>
+    <p class="hint">از همان کلید بخش ۰ استفاده می شود. روی کامپیوتر، با «انتخاب پوشه» پوشه پروژه را داخل Google Drive انتخاب کنید تا هر فایل مستقیم همان جا ذخیره شود.</p>
     <div class="row">
       <button class="primary" id="btnAudio">ساخت صدای همه بخش ها</button>
       <button id="btnFolder">انتخاب پوشه برای ذخیره مستقیم</button>
       <span class="hint" id="folderName"></span>
     </div>
+    <div class="row">
+      <label class="check" for="trimPauses"><input type="checkbox" id="trimPauses" checked> مکث های طولانی کوتاه شوند</label>
+      <label for="maxPause" style="flex:0 1 200px">حداکثر طول مکث (ثانیه)
+        <input type="number" id="maxPause" min="0.3" max="3" step="0.1" value="0.8">
+      </label>
+    </div>
+    <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
     <p class="status" id="audioStatus" hidden></p>
     <div class="parts" id="parts"></div>
@@ -174,22 +166,13 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
     </details>
   </section>
 
-  <section>
-    <div class="row" style="justify-content:space-between">
-      <h2><span class="n">4</span>History (پروژه های قبلی)</h2>
-      <button class="small" id="btnHistory">تازه کردن</button>
-    </div>
-    <p class="hint" id="projLine"></p>
-    <p class="status" id="histStatus" hidden></p>
-    <div class="parts" id="history"></div>
-  </section>
 </div>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-10d";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29a";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const WPM_LONG = 145, WPM_SHORT = 150, SHORT_MAX = 59;
@@ -243,6 +226,8 @@ $("out").value = store.get("out", "");
 $("out").oninput = () => store.set("out", $("out").value);
 $("episode").value = store.get("episode", "");
 $("episode").oninput = () => store.set("episode", $("episode").value);
+$("trimPauses").checked = store.get("trimPauses", true);
+$("maxPause").value = store.get("maxPause", 0.8);
 function showModels() { $("modelLine").textContent = `${$("ttsModel").value} · ${$("textModel").value}`; }
 showModels();
 
@@ -667,7 +652,6 @@ async function run(useGemini) {
     const offlineFallback = usedNote.includes("بدون اینترنت");
     status("convStatus", r.errors.length || offlineFallback ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${s.parts.length} بخش (${useGemini && !offlineFallback ? "Gemini" : "بدون اینترنت"}).`) + usedNote + oldNote);
     resetParts();
-    startProject(s, src);            // new project; the previous one moves to History
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
   } finally { clearInterval(ticker); btns.forEach(b => b.disabled = false); }
@@ -746,7 +730,8 @@ function qcTag(p, a) {
   if (dup) { lvl = "fail"; msgs.push("DUPLICATE"); }
   if (short && a.seconds > SHORT_MAX) { lvl = "fail"; msgs.push(`over ${SHORT_MAX}s`); }
   if (Math.abs(a.seconds - exp) / exp > 0.25 && lvl !== "fail") { lvl = "warn"; msgs.push(`${Math.round((a.seconds - exp) / exp * 100)}% vs estimate`); }
-  return `<span class="tag ${lvl}">${fmt(a.seconds)} ${msgs.join(" · ") || "OK"}</span>`;
+  const cut = a.info?.pauses ? ` <span class="tag ok" title="pauses shortened">${a.info.pauses} pauses −${a.info.removed.toFixed(1)}s</span>` : "";
+  return `<span class="tag ${lvl}">${fmt(a.seconds)} ${msgs.join(" · ") || "OK"}</span>${cut}`;
 }
 async function makeAudio(only, overwrite) {
   const r = check("", $("out").value);
@@ -765,13 +750,13 @@ async function makeAudio(only, overwrite) {
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice: VOICE } } },
       };
       const resp = await gemini($("ttsModel").value.trim(), body);
-      const blob = toWav(resp);
+      const raw = toWav(resp);
+      const hash = await sha256(raw);
+      const { blob, info } = await postProcess(raw);
       const seconds = await wavSeconds(blob);
-      const hash = await sha256(blob);
       if (audio[p.name]) URL.revokeObjectURL(audio[p.name].url);
-      audio[p.name] = { blob, url: URL.createObjectURL(blob), seconds, hash };
+      audio[p.name] = { raw, blob, url: URL.createObjectURL(blob), seconds, hash, info };
       if (dirHandle) await saveFile(p.name + ".wav", blob, false);
-      syncAudio(p.name, blob);
       done++; $("bar").style.width = (done / parts.length * 100) + "%";
       renderPartRows(r.parts);
       await sleep(1500);
@@ -783,6 +768,87 @@ async function makeAudio(only, overwrite) {
   } finally { $("btnAudio").disabled = false; $("bar").style.width = "0"; renderPartRows(r.parts); }
 }
 $("btnAudio").onclick = () => makeAudio(null, false);
+
+/* ------------------------------------------------------------ post-processing (in the browser, after generation) */
+// Every generated file keeps its raw version; the saved file is postProcess(raw), so a settings change can redo it.
+function maxPauseSec() { const v = Number($("maxPause").value); return v >= 0.3 && v <= 3 ? v : 0.8; }
+async function postProcess(raw) {
+  let pcm = readWav(new Uint8Array(await raw.arrayBuffer()));
+  if (!pcm) return { blob: raw, info: null };               // unknown format: leave untouched
+  const info = { pauses: 0, removed: 0 };
+  if ($("trimPauses").checked) {
+    const r = trimPauses(pcm.samples, pcm.rate, maxPauseSec());
+    pcm = { ...pcm, samples: r.samples }; info.pauses = r.pauses; info.removed = r.removed;
+  }
+  return { blob: writeWav(pcm.samples, pcm.rate), info };
+}
+// 16-bit PCM WAV -> mono Float32Array (other formats return null)
+function readWav(u8) {
+  const v = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (u8.length < 44 || v.getUint32(0) !== 0x52494646 || v.getUint32(8) !== 0x57415645) return null;
+  let off = 12, ch = 1, rate = 24000, bits = 16, fmtTag = 1, data = null;
+  while (off + 8 <= u8.length) {
+    const id = String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]), sz = v.getUint32(off + 4, true);
+    if (id === "fmt ") { fmtTag = v.getUint16(off + 8, true); ch = v.getUint16(off + 10, true); rate = v.getUint32(off + 12, true); bits = v.getUint16(off + 22, true); }
+    if (id === "data") { data = [off + 8, Math.min(sz, u8.length - off - 8)]; break; }
+    off += 8 + sz + (sz & 1);
+  }
+  if (!data || bits !== 16 || (fmtTag !== 1 && fmtTag !== 0xFFFE)) return null;
+  const n = Math.floor(data[1] / (2 * ch)), samples = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let s = 0; for (let c = 0; c < ch; c++) s += v.getInt16(data[0] + (i * ch + c) * 2, true); samples[i] = s / ch / 32768; }
+  return { samples, rate };
+}
+function writeWav(samples, rate) {
+  const len = samples.length * 2, buf = new ArrayBuffer(44 + len), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + len, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, len, true);
+  for (let i = 0; i < samples.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return new Blob([buf], { type: "audio/wav" });
+}
+/* Shorten every silence longer than maxSec down to maxSec. Silence = 10 ms frames whose RMS is 40 dB
+   below the loudest frame (and under -30 dBFS). Half of the kept pause stays at each edge, so breaths
+   and word endings are not touched; the join is a short crossfade between two quiet spots. */
+function trimPauses(x, rate, maxSec) {
+  const F = Math.round(rate * 0.01), nF = Math.floor(x.length / F);
+  if (nF < 2) return { samples: x, pauses: 0, removed: 0 };
+  const rms = new Float32Array(nF); let peak = 0;
+  for (let f = 0; f < nF; f++) { let s = 0; for (let i = f * F; i < (f + 1) * F; i++) s += x[i] * x[i]; rms[f] = Math.sqrt(s / F); if (rms[f] > peak) peak = rms[f]; }
+  const thr = Math.min(Math.max(peak * 0.01, 0.0015), 0.0316);
+  const keepF = Math.round(maxSec * 100), cuts = [];       // [startSample, endSample) to remove
+  for (let f = 0; f < nF;) {
+    if (rms[f] >= thr) { f++; continue; }
+    let e = f; while (e < nF && rms[e] < thr) e++;
+    if (e === nF) e = Math.ceil(x.length / F);             // silence runs to the end of the file
+    if (e - f > keepF) { const head = Math.floor(keepF / 2); cuts.push([(f + head) * F, Math.min(x.length, (e - (keepF - head)) * F)]); }
+    f = e;
+  }
+  if (!cuts.length) return { samples: x, pauses: 0, removed: 0 };
+  const X = Math.min(F, 240), out = new Float32Array(x.length - cuts.reduce((n, [a, b]) => n + (b - a), 0));
+  let o = 0, from = 0;
+  for (const [a, b] of cuts) {
+    out.set(x.subarray(from, a), o); o += a - from;
+    for (let i = 0; i < X && o - X + i >= 0 && b + i < x.length; i++) { const t = (i + 1) / (X + 1); out[o - X + i] = out[o - X + i] * (1 - t) + x[b - X + i] * t; }
+    from = b;
+  }
+  out.set(x.subarray(from), o);
+  return { samples: out, pauses: cuts.length, removed: (x.length - out.length) / rate };
+}
+async function reprocessAll() {
+  store.set("trimPauses", $("trimPauses").checked); store.set("maxPause", maxPauseSec());
+  const names = Object.keys(audio);
+  if (!names.length) return;
+  for (const n of names) {
+    const a = audio[n], { blob, info } = await postProcess(a.raw);
+    URL.revokeObjectURL(a.url);
+    Object.assign(a, { blob, info, url: URL.createObjectURL(blob), seconds: await wavSeconds(blob) });
+    if (dirHandle) await saveFile(n + ".wav", blob, false);
+  }
+  renderPartRows(check("", $("out").value).parts);
+  status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (dirHandle ? ` فایل های پوشه «${dirHandle.name}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
+}
+$("trimPauses").onchange = reprocessAll;
+$("maxPause").onchange = reprocessAll;
 
 function toWav(resp) {
   const chunks = [];
@@ -816,157 +882,14 @@ async function saveFile(name, blob, interactive) {
 function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 function safeName() { return ($("episode").value || "").trim().replace(/[^\w.-]+/g, "_"); }
 
-/* ------------------------------------------------------------ history (private GitHub repo) */
-// Layout in the repo:  projects/<YYYY-MM-DD_HHMMSS>_<name>/{meta.json, source.txt, script.txt, audio/<part>.wav}
-const GH_API = "https://api.github.com";
-$("ghRepo").value = store.get("ghRepo", "danielramezani12/voice-studio-history");
-$("ghToken").value = store.get("ghToken", "");
-$("ghRepo").addEventListener("input", () => store.set("ghRepo", $("ghRepo").value.trim()));
-$("ghToken").addEventListener("input", () => { store.set("ghToken", $("ghToken").value.trim()); status("ghStatus", "ok", "توکن در این مرورگر ذخیره شد."); });
-$("btnGhClear").onclick = () => { $("ghToken").value = ""; store.set("ghToken", ""); status("ghStatus", "info", "توکن از این مرورگر پاک شد."); };
-const ghReady = () => !!($("ghRepo").value.trim() && $("ghToken").value.trim());
-
-function ghHint(code) {
-  return {
-    401: "توکن GitHub پذیرفته نشد (401). توکن را دوباره بسازید و کپی کنید.",
-    403: "GitHub اجازه نداد (403). توکن باید به این مخزن دسترسی Contents: Read and write داشته باشد.",
-    404: "مخزن پیدا نشد (404). نام مخزن را بررسی کنید و مطمئن شوید توکن به این مخزن دسترسی دارد.",
-    409: "تداخل در GitHub (409). یک بار دیگر امتحان کنید.",
-    422: "GitHub فایل را نپذیرفت (422). احتمالا فایل تغییر کرده؛ دوباره امتحان کنید.",
-  }[code] || `خطای GitHub (${code}).`;
-}
-async function gh(method, path, body, raw) {
-  const res = await fetch(`${GH_API}/repos/${$("ghRepo").value.trim()}${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${$("ghToken").value.trim()}`, "X-GitHub-Api-Version": "2022-11-28",
-      Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
-      ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (method === "GET" && res.status === 404) return null;
-  if (!res.ok) { const e = new UserError(ghHint(res.status)); e.code = res.status; throw e; }
-  return raw ? res.blob() : res.json();
-}
-function b64FromBytes(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
-async function putFile(path, data, message) {
-  const u8 = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(await data.arrayBuffer());
-  const shas = project?.shas || {};
-  const body = { message, content: b64FromBytes(u8), ...(shas[path] ? { sha: shas[path] } : {}) };
-  let r;
-  try { r = await gh("PUT", `/contents/${path}`, body); }
-  catch (e) {
-    if (e.code !== 409 && e.code !== 422) throw e;
-    const cur = await gh("GET", `/contents/${path}`);            // file changed elsewhere: retry with the current sha
-    r = await gh("PUT", `/contents/${path}`, { ...body, sha: cur?.sha });
-  }
-  if (project) { project.shas[path] = r.content.sha; store.set("project", project); }
-  return r;
-}
-
-$("btnGhTest").onclick = async () => {
-  if (!ghReady()) return status("ghStatus", "err", "اول نام مخزن و توکن را وارد کنید.");
-  status("ghStatus", "info", "در حال تست اتصال به GitHub ...");
-  try {
-    const res = await fetch(`${GH_API}/repos/${$("ghRepo").value.trim()}`, { headers: { Authorization: `Bearer ${$("ghToken").value.trim()}`, Accept: "application/vnd.github+json" } });
-    if (!res.ok) return status("ghStatus", "err", ghHint(res.status));
-    const repo = await res.json();
-    if (!repo.private) return status("ghStatus", "err", "این مخزن عمومی (Public) است! متن ها و صداها برای همه دیده می شوند. یک مخزن Private بسازید یا این را در Settings خصوصی کنید.");
-    if (repo.permissions && !repo.permissions.push) return status("ghStatus", "err", "توکن فقط اجازه خواندن دارد. در تنظیمات توکن، Contents را روی Read and write بگذارید.");
-    status("ghStatus", "ok", `اتصال درست است: مخزن خصوصی ${repo.full_name}. تاریخچه از این به بعد اینجا ذخیره می شود.`);
-    loadHistory();
-  } catch { status("ghStatus", "err", "اتصال به GitHub برقرار نشد. اینترنت را بررسی کنید."); }
-};
-
-// The current project: created on every "Prepare"; the previous one then shows up in History.
-let project = store.get("project", null);
-function projectStamp(d = new Date()) {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-}
-function showProjectLine() {
-  $("projLine").textContent = project ? `پروژه فعلی: ${project.name} (${project.id.slice(0, 10)})${ghReady() ? "" : " · تاریخچه GitHub تنظیم نشده؛ فقط روی همین صفحه است."}` : "هنوز پروژه ای ساخته نشده.";
-}
-async function startProject(s, source) {
-  const name = safeName() || "episode";
-  project = { id: `${projectStamp()}_${name}`, name, created: new Date().toISOString(), kind: s.kind, parts: s.parts.map(p => p.name), shas: {}, scriptSent: "" };
-  store.set("project", project); showProjectLine();
-  if (!ghReady()) return;
-  const dir = `projects/${project.id}`;
-  status("histStatus", "info", "در حال ذخیره پروژه در GitHub ...");
-  try {
-    await putFile(`${dir}/source.txt`, source, `New project ${project.id}: source`);
-    await putFile(`${dir}/script.txt`, $("out").value, `${project.id}: script`);
-    await putFile(`${dir}/meta.json`, JSON.stringify({ name, created: project.created, kind: s.kind, parts: project.parts, voice: VOICE, app: APP_VERSION }, null, 2), `${project.id}: meta`);
-    project.scriptSent = $("out").value; store.set("project", project);
-    status("histStatus", "ok", `پروژه «${name}» در GitHub ذخیره شد. پروژه قبلی به History رفت.`);
-    loadHistory();
-  } catch (e) { status("histStatus", "err", "ذخیره در GitHub نشد: " + (e.message || e)); }
-}
-async function syncAudio(part, blob) {
-  if (!project || !ghReady()) return;
-  const dir = `projects/${project.id}`;
-  try {
-    if ($("out").value !== project.scriptSent) {             // the script was edited after "Prepare"
-      await putFile(`${dir}/script.txt`, $("out").value, `${project.id}: script edited`);
-      project.scriptSent = $("out").value; store.set("project", project);
-    }
-    await putFile(`${dir}/audio/${part}.wav`, blob, `${project.id}: ${part}.wav`);
-    status("histStatus", "ok", `${part}.wav در GitHub ذخیره شد.`);
-  } catch (e) { status("histStatus", "err", `ذخیره ${part}.wav در GitHub نشد: ` + (e.message || e)); }
-}
-
-async function loadHistory() {
-  const box = $("history"); showProjectLine();
-  if (!ghReady()) { box.innerHTML = '<div class="hint">برای دیدن History، در بخش ۰ «تاریخچه روی GitHub خصوصی» را تنظیم کنید.</div>'; return; }
-  status("histStatus", "info", "در حال خواندن History از GitHub ...");
-  try {
-    const list = (await gh("GET", "/contents/projects")) || [];
-    const dirs = list.filter(x => x.type === "dir" && x.name !== project?.id).sort((a, b) => b.name.localeCompare(a.name));
-    box.innerHTML = dirs.length ? "" : '<div class="hint">هنوز پروژه قبلی ای در History نیست.</div>';
-    for (const d of dirs) {
-      const [date, time, ...rest] = d.name.split("_");
-      const row = document.createElement("div"); row.className = "part";
-      row.innerHTML = `<div class="nm">${escapeHtml(rest.join("_") || "episode")}</div><div class="meta">${date} ${time ? time.replace(/(\d\d)(\d\d)(\d\d)/, "$1:$2") : ""}</div><div class="ctl"></div>`;
-      const btn = document.createElement("button"); btn.className = "small"; btn.textContent = "فایل ها";
-      btn.onclick = () => showProjectFiles(d.name, row, btn);
-      row.querySelector(".ctl").appendChild(btn);
-      box.appendChild(row);
-    }
-    $("histStatus").hidden = true;
-  } catch (e) { status("histStatus", "err", "خواندن History نشد: " + (e.message || e)); }
-}
-async function showProjectFiles(id, row, btn) {
-  btn.disabled = true; btn.textContent = "...";
-  try {
-    const files = ((await gh("GET", `/contents/projects/${id}`)) || []).filter(f => f.type === "file" && f.name !== "meta.json");
-    const audioFiles = ((await gh("GET", `/contents/projects/${id}/audio`)) || []).filter(f => f.type === "file");
-    const all = [...files, ...audioFiles.sort((a, b) => natural(a.name, b.name))];
-    const ctl = row.querySelector(".ctl"); ctl.innerHTML = "";
-    if (!all.length) ctl.textContent = "فایلی نیست.";
-    for (const f of all) {
-      const b = document.createElement("button"); b.className = "small";
-      b.textContent = `${f.name} (${f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.ceil(f.size / 1e3) + " KB"})`;
-      b.onclick = async () => {
-        b.disabled = true;
-        try { download(await gh("GET", `/contents/${f.path}`, null, true), f.name); }
-        catch (e) { status("histStatus", "err", `دانلود ${f.name} نشد: ` + (e.message || e)); }
-        b.disabled = false;
-      };
-      ctl.appendChild(b);
-    }
-  } catch (e) { status("histStatus", "err", "خواندن فایل های پروژه نشد: " + (e.message || e)); btn.disabled = false; btn.textContent = "فایل ها"; }
-}
-function natural(a, b) { return a.localeCompare(b, undefined, { numeric: true }); }
-function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
-$("btnHistory").onclick = () => loadHistory();
 
 /* ------------------------------------------------------------ start */
 if (!window.showDirectoryPicker) { $("btnFolder").hidden = true; $("folderName").textContent = "روی این دستگاه هر فایل با دکمه Save دانلود می شود."; }
 if ($("out").value.trim()) { renderChecks(check(lastSkeleton, $("out").value)); renderPartRows(check("", $("out").value).parts); }
 else $("btnAudio").disabled = true;
 $("appVersion").textContent = "v" + APP_VERSION;
-showProjectLine();
-if (ghReady()) loadHistory(); else $("history").innerHTML = '<div class="hint">برای دیدن History، در بخش ۰ «تاریخچه روی GitHub خصوصی» را تنظیم کنید.</div>';
+// History on GitHub was removed (files now go straight to a Google Drive folder): forget its old settings and token.
+try { for (const k of ["ghRepo", "ghToken", "project"]) localStorage.removeItem("br-vs:" + k); } catch {}
 // After a self-update reload, continue the "Prepare" the user had pressed.
 try {
   if (sessionStorage.getItem("br-vs:autorun") === "1") {
