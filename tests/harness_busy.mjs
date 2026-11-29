@@ -1,5 +1,7 @@
 // Simulates Gemini overload (503): retries with a live status, then stop with a "Try again" button (never an automatic offline version).
 // Scenarios: ok | all-busy (every call 503) | busy-then-ok (two 503s, then an answer)
+//   | hang-then-ok (first request never answers: cancelled after the time limit and tried again)
+//   | no-thinking (the model refuses thinkingConfig with 400: sent again without it, not counted as an attempt)
 import fs from "node:fs";
 import vm from "node:vm";
 const [, , htmlPath, srcPath, scenario] = process.argv;
@@ -36,11 +38,17 @@ const fakeFetch = async (url, opt = {}) => {
   calls.push(model);
   const n = calls.filter(c => c !== "LIST").length;
   const busy = scenario === "all-busy" || (scenario === "busy-then-ok" && n <= 2);
+  const body0 = JSON.parse(opt.body);
+  if (scenario === "hang-then-ok" && n === 1) return new Promise((_, rej) => { opt.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" }))); setImmediate(() => timers.pop()()); });
+  if (scenario === "no-thinking" && body0.generationConfig?.thinkingConfig) return { ok: false, status: 400, text: async () => '{"error":{"code":400,"message":"Thinking level is not supported for this model.","status":"INVALID_ARGUMENT"}}' };
   if (busy) return { ok: false, status: 503, text: async () => '{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}' };
   const body = JSON.parse(opt.body);
   return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: goodText(body) }] } }] }) };
 };
-const ctx = { console, fetch: fakeFetch, atob, Blob, URL, crypto, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
+const withText = (f) => async (...a) => { const r = await f(...a); return r.text ? r : { ...r, text: async () => JSON.stringify(await r.json()) }; };
+// the request time limit (a long timer) only fires when the fake request "hangs"; short waits run at once
+const timers = [];
+const ctx = { console, fetch: withText(fakeFetch), atob, Blob, URL, crypto, AbortController, clearTimeout() {}, setTimeout: (f, ms) => { if (ms >= 100000) timers.push(f); else f(); return 0; }, setInterval: () => 1, clearInterval() {},
   document: { getElementById: el, createElement: () => el("t" + Math.random()), body: { appendChild() {} } },
   localStorage: { getItem: () => null, setItem() {} }, navigator: {}, window: {} };
 vm.createContext(ctx);
@@ -60,3 +68,5 @@ console.log("offline used:", /بدون اینترنت\)/.test(els.convStatus.tex
 const live = shown.filter(t => /تلاش .* از ۵/.test(t));
 console.log("live status samples:"); [...new Set(live.map(t => t.split("\n").pop().replace(/کل زمان: .*/, "")))].slice(0, 6).forEach(t => console.log("   " + t));
 console.log("output parts:", (els.out.value.match(/^=== .*/gm) || []).join(", "), "| blocks:", (els.out.value.match(/^# style:/gm) || []).length);
+if (scenario === "hang-then-ok") console.log("hang:", calls.length === 2 && shown.some(t => /بدون جواب بعد از ۱۵۰ ثانیه/.test(t)) ? "cancelled after 150 s and answered on attempt 2" : "FAILED");
+if (scenario === "no-thinking") console.log("no-thinking:", calls.length === 2 && (els.out.value.match(/^# style:/gm) || []).length > 0 && !shown.some(t => /تلاش ۲ از ۵/.test(t)) ? "sent again without thinkingConfig, not counted as an attempt" : "FAILED");

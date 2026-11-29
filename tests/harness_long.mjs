@@ -40,13 +40,13 @@ const partOfAudio = (txt) => {
   const parts = ctx.__api.check("", el("out").value).parts;
   return parts.find(p => p.blocks.map(b => b.text.join(" ")).join(" ") === txt)?.name;
 };
-const answered = {};
+const answered = {}, seq = [], lastBodies = {};
 const fakeFetch = async (url, opt = {}) => {
   const model = (url.match(/models\/([^:?]+):/) || [])[1];
   const body = JSON.parse(opt.body);
   if (/tts/.test(model)) {
     const txt = body.contents[0].parts.map(p => p.text).join(" ");
-    const name = partOfAudio(txt); ttsCalls.push(`${phase}:${name}`);
+    const name = partOfAudio(txt); ttsCalls.push(`${phase}:${name}`); seq.push("a:" + name);
     if (phase === 1 && name === "6") return { ok: false, status: 503, text: async () => "overloaded" };
     const n = ttsCalls.filter(c => c === `${phase}:${name}`).length;
     const truncated = phase === 1 && name === "4" && n === 1;
@@ -55,6 +55,7 @@ const fakeFetch = async (url, opt = {}) => {
   const prompt = body.contents[0].parts[0].text;
   const sk = prompt.split("<<<\n")[1].split("\n>>>")[0];
   const name = sk.split("\n")[0].slice(3).trim();
+  seq.push("t:" + name); lastBodies.text = body;
   textCalls.push({ phase, name, parts: (sk.match(/^===/gm) || []).length, context: prompt.split("CONTEXT\n")[1]?.split("\n")[0] || "" });
   if (phase === 1 && name === "3") return { ok: false, status: 503, text: async () => "overloaded" };
   answered[name] = (answered[name] || 0) + 1;
@@ -64,7 +65,8 @@ const fakeFetch = async (url, opt = {}) => {
   if (name === "2") out.splice(4, 0, "# style: calm narrator, slow pace, quietly tense");
   return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: out.join("\n") }] } }] }) };
 };
-const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: fakeFetch, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
+const withText = (f) => async (...a) => { const r = await f(...a); return r.text ? r : { ...r, text: async () => JSON.stringify(await r.json()) }; };
+const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: withText(fakeFetch), setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
   document: { getElementById: el, createElement: () => mk("t" + Math.random()), body: { appendChild() {} } },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: {}, window: {}, location: { protocol: "file:", pathname: "/" } };
@@ -92,7 +94,12 @@ const r1 = api.check("", el("out").value);
 ok(r1.pending.join() === "3" && r1.errors.length === 0, `only part 3 is NOT READY, no errors (pending: ${r1.pending})`);
 ok(!/بدون اینترنت\)/.test(el("convStatus").textContent), "no automatic offline version");
 ok(shown.some(t => t.startsWith(`بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style\nتلاش ۲ از ۵`)), `progress: «بخش ۳ از ${fa(names.length)} (3): در حال نوشتن style» + attempt line`);
-ok(shown.some(t => t.startsWith(`بخش ۱ از ${fa(names.length - 1)} (1.wav): در حال ساخت صدا\n`)), `progress: «بخش ۱ از ${fa(names.length - 1)} (1.wav): در حال ساخت صدا»`);
+ok(shown.some(t => t.startsWith(`بخش ۱ از ${fa(names.length)} (1.wav): در حال ساخت صدا\n`)), `progress: «بخش ۱ از ${fa(names.length)} (1.wav): در حال ساخت صدا»`);
+// speed: audio of part 1 is made while later parts are still being styled (the two steps overlap)
+const firstTts = seq.indexOf("a:1"), lastText = seq.lastIndexOf(`t:${names.at(-1)}`);
+ok(firstTts >= 0 && firstTts < lastText, `audio starts before the styles are finished (1.wav request #${firstTts}, last style request #${lastText})`);
+ok(/زمان ساخت/.test(el("summary").innerHTML) && /کل کار \d+:\d\d/.test(el("summary").innerHTML), "summary shows the time per part and the whole job");
+ok(textCalls.length && lastBodies.text.generationConfig.thinkingConfig?.thinkingLevel === "low", "style requests ask for low thinking");
 // audio started automatically, part 3 skipped, part 6 failed (503) but the rest went on
 ok(!ttsCalls.includes("1:3"), "no audio for the part without styles");
 ok(ttsCalls.filter(c => c === "1:6").length === 5 && ttsCalls.includes("1:7"), "audio: part 6 failed after 5 attempts and the next parts were still made");

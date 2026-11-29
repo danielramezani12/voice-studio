@@ -185,6 +185,9 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
         <label for="ttsModel">TTS model <input type="text" id="ttsModel"></label>
         <label for="textModel">Text model <input type="text" id="textModel"></label>
       </div>
+      <label for="thinking" style="display:block;margin-top:8px">فکر کردن مدل متنی برای style
+        <select id="thinking"><option value="low">کم (سریع تر؛ پیش فرض)</option><option value="default">پیش فرض مدل (کندتر)</option></select>
+      </label>
       <p class="hint">صدا همیشه Enceladus است. اگر گوگل نام مدل را عوض کند و خطای 404 بیاید، نام جدید را اینجا بگذارید.</p>
     </details>
   </section>
@@ -195,7 +198,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29e";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29f";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -263,6 +266,8 @@ $("fixSpeed").checked = store.get("fixSpeed", true);
 $("targetWpm").value = store.get("targetWpm", 150);
 $("cleanEdges").checked = store.get("cleanEdges", true);
 $("autoAudio").checked = store.get("autoAudio", true);
+$("thinking").value = store.get("thinking", "low");
+$("thinking").onchange = () => store.set("thinking", $("thinking").value);
 $("autoAudio").onchange = () => store.set("autoAudio", $("autoAudio").checked);
 function showModels() { $("modelLine").textContent = `${$("ttsModel").value} · ${$("textModel").value}`; }
 showModels();
@@ -488,32 +493,52 @@ SCRIPT
 {script}
 >>>`;
 
-async function gemini(model, body) {
+/* One Gemini request with retries. ui: { target: status box id, label: line shown above the attempt line,
+   stat: { tries, wait } (added up here, for the timing columns), limit: seconds before a request is given up }.
+   Several jobs (styles and audio) can run at the same time, each with its own ui and status box. */
+const WAITS = [5, 15, 30, 60];             // seconds between attempts; 5 attempts in total
+const LIMIT = { text: 150, tts: 240 };     // a request without an answer after this long is cancelled and tried again
+const thinkingRejected = new Set();        // models that refused thinkingConfig (400): sent without it from then on
+async function gemini(model, body, ui = {}) {
   const key = $("key").value.trim();
   if (!key) throw fatal("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
   let last = "", lastCode = "";
-  const waits = [10, 20, 40, 60];            // seconds between attempts; 5 attempts in total
-  const tries = waits.length + 1;
+  const tries = WAITS.length + 1, stat = ui.stat || {}, limit = ui.limit || LIMIT.text;
+  stat.tries ||= 0; stat.wait ||= 0;
   const t0 = Date.now();
   // Live status, refreshed every second: attempt, last error, what we are waiting for, total time.
-  const show = (phase) => { progress.render = () => status(noteTarget, "info", `${progress.label ? progress.label + "\n" : ""}${phase()} · مدل ${model} · کل زمان: ${fa(fmt((Date.now() - t0) / 1000))}`); progress.render(); };
-  const tick = setInterval(() => progress.render && progress.render(), 1000);
+  const show = (phase) => { ui.render = () => status(ui.target || "convStatus", "info", `${ui.label ? ui.label + "\n" : ""}${phase()} · مدل ${model} · کل زمان: ${fa(fmt((Date.now() - t0) / 1000))}`); ui.render(); };
+  const tick = setInterval(() => ui.render && ui.render(), 1000);
+  const pause = async (attempt) => { const s = WAITS[attempt - 1]; stat.wait += s; await waitWithCountdown(s, attempt, tries, lastCode, show); };
   try {
   for (let attempt = 1; attempt <= tries; attempt++) {
-    let res;
+    let res, text;
     const sent = Date.now();
+    stat.tries++;
     show(() => `تلاش ${fa(attempt)} از ${fa(tries)}${lastCode ? ` (تلاش قبلی: ${lastCode})` : ""} · در انتظار پاسخ Gemini: ${fa(fmt((Date.now() - sent) / 1000))}`);
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), limit * 1000) : 0;
     try {
       res = await fetch(API + encodeURIComponent(model) + ":generateContent", {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body),
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body), ...(ctl ? { signal: ctl.signal } : {}),
       });
+      text = await res.text();
     } catch (e) {
+      if (ctl?.signal.aborted) {          // no answer in time: cancel and try again (a stuck request used to wait for minutes)
+        last = `Gemini بعد از ${fa(limit)} ثانیه جواب نداد.`; lastCode = `بدون جواب بعد از ${fa(limit)} ثانیه`;
+        if (attempt < tries) await pause(attempt);
+        continue;
+      }
       last = "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران همه درخواست های Google API فقط با VPN کار می کنند."; lastCode = "اتصال برقرار نشد";
-      if (attempt < 3) { await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show); continue; }
+      if (attempt < 3) { await pause(attempt); continue; }
       const err = new UserError(`${last}\nکار بعد از ${fa(attempt)} تلاش متوقف شد. VPN را بررسی کنید و «تلاش دوباره» را بزنید.`); err.retry = true; err.network = true; throw err;
+    } finally { if (ctl) clearTimeout(timer); }
+    if (res.ok) return JSON.parse(text);
+    const detail = text.slice(0, 400);
+    if (res.status === 400 && body.generationConfig?.thinkingConfig && /thinking/i.test(detail)) {
+      // this model does not take the thinking setting: send the same request without it (not counted as an attempt)
+      thinkingRejected.add(model); delete body.generationConfig.thinkingConfig; attempt--; stat.tries--; continue;
     }
-    if (res.ok) return await res.json();
-    const detail = (await res.text()).slice(0, 400);
     if (/location is not supported/i.test(detail)) throw fatal("گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره امتحان کنید.");
     const hints = {
       400: "درخواست نامعتبر بود (400). متن اسکریپت را بررسی کنید.",
@@ -524,14 +549,13 @@ async function gemini(model, body) {
     if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); throw res.status === 400 ? new UserError(msg) : fatal(msg); }
     last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
     lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : res.status === 429 ? "، سقف استفاده" : "");
-    if (attempt < tries) await waitWithCountdown(waits[attempt - 1], attempt, tries, lastCode, show);
+    if (attempt < tries) await pause(attempt);
   }
   const err = new UserError(`${last}\nGemini بعد از ${fa(tries)} تلاش جواب نداد و کار متوقف شد. «تلاش دوباره» را بزنید یا چند دقیقه بعد امتحان کنید.`);
-  err.busy = true; err.retry = true;      // Google-side overload: worth trying another model, then the user retries
+  err.busy = true; err.retry = true;
   throw err;
-  } finally { clearInterval(tick); progress.render = null; }
+  } finally { clearInterval(tick); ui.render = null; }
 }
-const progress = { label: "", render: null };   // label: what is being made (shown above the attempt line)
 async function waitWithCountdown(sec, attempt, tries, code, show) {
   const until = Date.now() + sec * 1000;
   show(() => `تلاش ${fa(attempt)} از ${fa(tries)}، ${code} · تلاش بعدی تا ${fa(Math.max(0, Math.ceil((until - Date.now()) / 1000)))} ثانیه دیگر`);
@@ -543,7 +567,6 @@ class UserError extends Error {}
 function fatal(msg) { const e = new UserError(msg); e.fatal = true; return e; }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-let noteTarget = "convStatus";
 
 // Map an old mood hint ("dry irony", "slow, final") to the closest palette style.
 function paletteFor(hint) {
@@ -704,45 +727,58 @@ function pendingChunk(sk, why) {
 /* One Gemini request per part (faster, more exact). Each part gets the style the previous part ended
    with, so the narrator sounds the same across parts. If the answer breaks a rule, only that part is
    asked again. A part that still fails is marked NOT READY (never filled in offline). */
+const timing = {};       // name -> { style: {sec, tries, wait}, audio: {sec, tries, wait} }: where the time went
+const job = { t0: 0, end: 0 };   // the whole job, from "Prepare" to the last file
+function thinkingConfig(model) { return $("thinking").value !== "default" && !thinkingRejected.has(model) ? { thinkingConfig: { thinkingLevel: "low" } } : {}; }
 async function stylePart(sk, i, n, prevStyle, isShort) {
   const name = sk.split("\n")[0].slice(3).trim();
   const context = isShort
     ? `\nCONTEXT\nThis is one Short, sent alone. Begin with "${STYLE_PALETTE[0]}" unless its first sentence clearly needs another style.\n`
     : `\nCONTEXT\nThis is part ${i} of ${n} of one long episode. Each part is sent alone and the parts are played back to back, so the narrator must sound exactly the same in every part. ${prevStyle ? `The previous part ended with the style "${prevStyle}".` : "This is the opening part."} Begin this part with "${STYLE_PALETTE[0]}" unless its first sentences clearly need another style.\n`;
+  const head = `بخش ${fa(i)} از ${fa(n)} (${name})`;
+  const ui = { target: "convStatus", label: `${head}: در حال نوشتن style`, stat: {}, limit: LIMIT.text };
+  const t = Date.now();
   const ask = async () => {
-    const r = await gemini($("textModel").value.trim(), { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{context}", context).replace("{script}", sk) }] }], generationConfig: { temperature: 0.2 } });
-    const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).map(p => p.text || "")).join("");
+    const model = $("textModel").value.trim();
+    const r = await gemini(model, { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{context}", context).replace("{script}", sk) }] }], generationConfig: { temperature: 0.2, ...thinkingConfig(model) } }, ui);
+    const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).filter(p => !p.thought).map(p => p.text || "")).join("");
     return txt.trim().replace(/^```[a-z]*\s*\n/i, "").replace(/\n```\s*$/, "").trim();
   };
-  const head = `بخش ${fa(i)} از ${fa(n)} (${name})`;
-  progress.label = `${head}: در حال نوشتن style`;
-  let out = await ask(), errs = check(sk, out).errors;
-  if (errs.length) {
-    progress.label = `${head}: جواب اول قوانین را رعایت نکرد؛ درخواست دوباره برای همین بخش`;
-    try { const again = await ask(), e2 = check(sk, again).errors; if (e2.length < errs.length) { out = again; errs = e2; } }
-    catch (e) { if (e.fatal) throw e; }
-  }
-  if (errs.length) return { ok: false, why: "جواب Gemini دو بار قوانین را رعایت نکرد: " + errs[0].split("\n")[0] };
-  return { ok: true, out: splitParts(out).get(name) || out };
+  try {
+    let out = await ask(), errs = check(sk, out).errors;
+    if (errs.length) {
+      ui.label = `${head}: جواب اول قوانین را رعایت نکرد؛ درخواست دوباره برای همین بخش`;
+      try { const again = await ask(), e2 = check(sk, again).errors; if (e2.length < errs.length) { out = again; errs = e2; } }
+      catch (e) { if (e.fatal) throw e; }
+    }
+    if (errs.length) return { ok: false, why: "جواب Gemini دو بار قوانین را رعایت نکرد: " + errs[0].split("\n")[0] };
+    return { ok: true, out: splitParts(out).get(name) || out };
+  } finally { (timing[name] ||= {}).style = { sec: (Date.now() - t) / 1000, tries: ui.stat.tries, wait: ui.stat.wait }; }
 }
 // Style the parts in `todo` (in order), updating `chunks` and the script box after each part.
-async function styleParts(names, todo, chunks, kind, skMap) {
+// feed (optional): each part is handed to the audio job as soon as its styles are ready, so audio is made
+// while the next parts are still being styled (the two steps overlap instead of running one after the other).
+async function styleParts(names, todo, chunks, kind, skMap, feed) {
   const failed = []; let netFails = 0;
   for (const [k, name] of todo.entries()) {
     const sk = skMap?.get(name) || chunks.get(name).replace(NOT_READY, "").replace(/^#\s*style:.*\n?/gim, "");
-    if (netFails >= 2) { chunks.set(name, pendingChunk(sk, "اتصال به گوگل قطع بود")); failed.push(name); continue; }
-    const prevName = names[names.indexOf(name) - 1];
-    const prev = prevName && !/NOT READY/i.test(chunks.get(prevName)) ? lastStyle(chunks.get(prevName)) : "";
-    $("convBar").style.width = (k / todo.length * 100) + "%";
-    try {
-      const r = await stylePart(sk, names.indexOf(name) + 1, names.length, prev, kind === "shorts");
-      if (r.ok) { chunks.set(name, r.out); netFails = 0; } else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
-    } catch (e) {
-      if (e.fatal || !(e instanceof UserError)) throw e;
-      netFails = e.network ? netFails + 1 : 0;
-      chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name);
+    let ok = false;
+    if (netFails >= 2) { chunks.set(name, pendingChunk(sk, "اتصال به گوگل قطع بود")); failed.push(name); }
+    else {
+      const prevName = names[names.indexOf(name) - 1];
+      const prev = prevName && !/NOT READY/i.test(chunks.get(prevName)) ? lastStyle(chunks.get(prevName)) : "";
+      $("convBar").style.width = (k / todo.length * 100) + "%";
+      try {
+        const r = await stylePart(sk, names.indexOf(name) + 1, names.length, prev, kind === "shorts");
+        if (r.ok) { chunks.set(name, r.out); netFails = 0; ok = true; } else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
+      } catch (e) {
+        if (e.fatal || !(e instanceof UserError)) throw e;
+        netFails = e.network ? netFails + 1 : 0;
+        chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name);
+      }
     }
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
+    if (feed) ok ? feed.add(name) : feed.drop();
   }
   $("convBar").style.width = "0";
   return failed;
@@ -753,17 +789,33 @@ function styleSummary(names, failed, t0, label) {
   const why = failed.map(n => `• ${n}: ${parts.find(p => p.name === n)?.pending || ""}`).join("\n");
   return `${label}: ${fa(ok)} از ${fa(names.length)} بخش با Gemini آماده شد (${fa(fmt((Date.now() - t0) / 1000))}).` + (failed.length ? `\nآماده نشد (صدایشان ساخته نمی شود تا «تلاش دوباره» را بزنید):\n${why}` : "");
 }
+// Jobs (styles, audio) can run at the same time; the buttons stay disabled until the last one ends.
+let jobs = 0;
+function lock(d) { jobs += d; busy = jobs > 0; for (const id of ["btnConvert", "btnOffline", "btnRetry", "btnAudio"]) $(id).disabled = busy; }
+// Queue of part names from the style job to the audio job.
+function makeFeed(total) {
+  const q = []; let closed = false, wake = null, n = total;
+  return {
+    add(x) { q.push(x); if (wake) wake(); },
+    drop() { n--; },
+    close() { closed = true; if (wake) wake(); },
+    total: () => n,
+    async next() { while (!q.length && !closed) await new Promise(r => { wake = r; }); wake = null; return q.length ? q.shift() : null; },
+  };
+}
+function listFeed(list) { const f = makeFeed(list.length); for (const x of list) f.add(x); f.close(); return f; }
 async function run(useGemini) {
   const src = $("src").value.trim();
   if (!src) return status("convStatus", "err", "اول متن را بچسبانید.");
   const s = structure(src);
   if (!s.parts.length) return status("convStatus", "err", "متنی برای خواندن پیدا نشد.");
   lastSkeleton = s.skeleton; store.set("skeleton", lastSkeleton);
-  noteTarget = "convStatus"; busy = true;
-  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry"), $("btnAudio")]; btns.forEach(b => b.disabled = true);
+  lock(1);
   $("btnRetry").hidden = true;
   const skMap = splitParts(s.skeleton), names = [...skMap.keys()];
-  let auto = false;
+  let auto = false, audioJob = null, feed = null;
+  for (const k in timing) delete timing[k];
+  job.t0 = Date.now(); job.end = 0;
   try {
     let chunks, failed = [];
     const t0 = Date.now();
@@ -771,7 +823,9 @@ async function run(useGemini) {
     resetParts();
     if (useGemini) {
       chunks = new Map(names.map(n => [n, pendingChunk(skMap.get(n), "در صف")]));
-      failed = await styleParts(names, names, chunks, s.kind, skMap);
+      $("out").value = assemble(names, chunks);
+      if ($("autoAudio").checked) { feed = makeFeed(names.length); audioJob = makeAudio(null, false, feed); }
+      failed = await styleParts(names, names, chunks, s.kind, skMap, feed);
     } else {
       chunks = splitParts(offlineStyles(s.skeleton));
     }
@@ -780,35 +834,38 @@ async function run(useGemini) {
     const kindLabel = s.kind === "shorts" ? `Shorts (${fa(names.length)} فایل)` : `ویدیوی بلند (${fa(names.length)} بخش)`;
     if (useGemini) status("convStatus", r.errors.length || failed.length ? "warn" : "ok", styleSummary(names, failed, t0, kindLabel) + (r.errors.length ? "\nچند مورد در بخش ۲ باید درست شود." : "") + oldNote);
     else status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${kindLabel} (بدون اینترنت).`) + oldNote);
-    renderPartRows(r.parts);
-    auto = $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
+    if (!audioJob) renderPartRows(r.parts);
+    $("btnRetry").hidden = !failed.length;
+    auto = !useGemini && $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
     if (e.retry) $("btnRetry").hidden = false;
-  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); renderChecks(check(lastSkeleton, $("out").value)); }
-  if (auto) await makeAudio(null, false);
+  } finally { if (feed) feed.close(); lock(-1); renderChecks(check(lastSkeleton, $("out").value)); }
+  if (audioJob) await audioJob;
+  else if (auto) await makeAudio(null, false);
 }
-// "Try again" for styles: only the parts marked NOT READY are sent again.
+// "Try again" for styles: only the parts marked NOT READY are sent again (their audio follows each one).
 async function retryStyles() {
   const chunks = splitParts($("out").value), names = [...chunks.keys()];
   const todo = names.filter(n => /^\/\/\s*NOT READY/im.test(chunks.get(n)));
   if (!todo.length) return run(true);
-  noteTarget = "convStatus"; busy = true;
-  const btns = [$("btnConvert"), $("btnOffline"), $("btnRetry"), $("btnAudio")]; btns.forEach(b => b.disabled = true);
-  let auto = [];
+  lock(1);
+  let audioJob = null, feed = null;
+  job.t0 = Date.now(); job.end = 0;
   try {
     const t0 = Date.now();
     const sks = splitParts(lastSkeleton);
-    const failed = await styleParts(names, todo, chunks, names.every(n => /^short/i.test(n)) ? "shorts" : "long", sks.size === names.length ? sks : null);
+    if ($("autoAudio").checked) { feed = makeFeed(todo.length); audioJob = makeAudio(todo, true, feed); }
+    const failed = await styleParts(names, todo, chunks, names.every(n => /^short/i.test(n)) ? "shorts" : "long", sks.size === names.length ? sks : null, feed);
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
     const r = check(lastSkeleton && splitParts(lastSkeleton).size === names.length ? lastSkeleton : "", $("out").value); renderChecks(r);
     status("convStatus", failed.length || r.errors.length ? "warn" : "ok", styleSummary(todo, failed, t0, "تلاش دوباره"));
-    renderPartRows(r.parts);
-    if ($("autoAudio").checked && !r.errors.length) auto = todo.filter(n => !failed.includes(n));
+    if (!audioJob) renderPartRows(r.parts);
+    $("btnRetry").hidden = !failed.length;
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
-  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); renderChecks(check("", $("out").value)); }
-  if (auto.length) await makeAudio(auto, true);
+  } finally { if (feed) feed.close(); lock(-1); renderChecks(check("", $("out").value)); }
+  if (audioJob) await audioJob;
 }
 $("btnRetry").onclick = async () => { if ($("autoAudio").checked) await ensureFolder(true); retryStyles(); };
 /* Self-update: "Prepare" first checks whether a newer copy of this page is online. If so it
@@ -936,6 +993,17 @@ function qcTag(p, a) {
   return `<span class="tag ${lvl}" title="${escapeHtml(msgs.join(" · "))}">${fmt(a.seconds)} ${lvl === "ok" ? "OK" : lvl === "warn" ? "هشدار" : "خطا"}</span>${speed}${cut}`;
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+// "0:12 + 0:20": time spent on the styles and on the audio of one part, with extra attempts and waits.
+function timeCell(name) {
+  const t = timing[name] || {};
+  const one = (x) => x ? fmt(x.sec) + (x.tries > 1 ? ` (×${x.tries}${x.wait ? `, ${Math.round(x.wait)}s wait` : ""})` : "") : "—";
+  return t.style || t.audio ? `${one(t.style)} + ${one(t.audio)}` : "—";
+}
+function jobTimeLine() {
+  if (!job.t0 || !job.end) return "";
+  const v = Object.values(timing), sum = (k) => v.reduce((n, t) => n + (t[k]?.sec || 0), 0), wait = v.reduce((n, t) => n + (t.style?.wait || 0) + (t.audio?.wait || 0), 0);
+  return `کل کار ${fmt((job.end - job.t0) / 1000)} (style ${fmt(sum("style"))}، صدا ${fmt(sum("audio"))}، هم زمان؛ انتظار بین تلاش ها ${fmt(wait)}) · `;
+}
 // Summary table of every part: length, speed, pauses, errors and warnings.
 function renderSummary(parts) {
   const box = $("summary");
@@ -943,15 +1011,15 @@ function renderSummary(parts) {
   let total = 0, good = 0, warn = 0, bad = 0;
   const rows = parts.map(p => {
     const a = audio[p.name];
-    if (p.pending) { bad++; return `<tr class="fail"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>style آماده نیست: ${escapeHtml(p.pending)}</td></tr>`; }
-    if (!a) { if (audioFail[p.name]) bad++; return `<tr class="${audioFail[p.name] ? "fail" : "warn"}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>${audioFail[p.name] ? "ناموفق: " + escapeHtml(audioFail[p.name]) : "هنوز ساخته نشده"}</td></tr>`; }
+    if (p.pending) { bad++; return `<tr class="fail"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>style آماده نیست: ${escapeHtml(p.pending)}</td></tr>`; }
+    if (!a) { if (audioFail[p.name]) bad++; return `<tr class="${audioFail[p.name] ? "fail" : "warn"}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">${timeCell(p.name)}</td><td>${audioFail[p.name] ? "ناموفق: " + escapeHtml(audioFail[p.name]) : "هنوز ساخته نشده"}</td></tr>`; }
     const { lvl, msgs } = partReport(p, a), i = a.info || {};
     total += a.seconds; if (lvl === "ok") good++; else if (lvl === "warn") warn++; else bad++;
     const speed = i.wpmBefore ? (i.stretch > 1.005 ? `${Math.round(i.wpmBefore)} → ${Math.round(i.wpmAfter)}` : `${Math.round(i.wpmBefore)}`) : "—";
-    return `<tr class="${lvl}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">${a.seconds.toFixed(1)}</td><td class="n">${speed}</td><td class="n">${i.pauses || 0}</td><td>${lvl === "ok" ? "سالم" + (msgs.length ? " · " + escapeHtml(msgs.join(" · ")) : "") : escapeHtml(msgs.join(" · "))}</td></tr>`;
+    return `<tr class="${lvl}"><td class="n">${escapeHtml(p.name)}.wav</td><td class="n">${a.seconds.toFixed(1)}</td><td class="n">${speed}</td><td class="n">${i.pauses || 0}</td><td class="n">${timeCell(p.name)}</td><td>${lvl === "ok" ? "سالم" + (msgs.length ? " · " + escapeHtml(msgs.join(" · ")) : "") : escapeHtml(msgs.join(" · "))}</td></tr>`;
   }).join("");
-  box.innerHTML = `<h2 style="margin:8px 0">خلاصه</h2><div class="sumwrap"><table class="sum"><thead><tr><th>فایل</th><th>ثانیه</th><th>سرعت (کلمه در دقیقه، بدون مکث)</th><th>مکث کوتاه شده</th><th>وضعیت</th></tr></thead><tbody>${rows}</tbody>`
-    + `<tfoot><tr><td>جمع</td><td class="n">${fmt(total)}</td><td colspan="3">${fa(good)} سالم · ${fa(warn)} با هشدار · ${fa(bad)} خطا یا ناموفق، از ${fa(parts.length)} فایل</td></tr></tfoot></table></div>`;
+  box.innerHTML = `<h2 style="margin:8px 0">خلاصه</h2><div class="sumwrap"><table class="sum"><thead><tr><th>فایل</th><th>ثانیه</th><th>سرعت (کلمه در دقیقه، بدون مکث)</th><th>مکث کوتاه شده</th><th title="زمان نوشتن style + زمان ساخت صدا؛ داخل پرانتز: تعداد تلاش ها و انتظار بین تلاش ها">زمان ساخت (style + صدا)</th><th>وضعیت</th></tr></thead><tbody>${rows}</tbody>`
+    + `<tfoot><tr><td>جمع</td><td class="n">${fmt(total)}</td><td colspan="4">${jobTimeLine()}${fa(good)} سالم · ${fa(warn)} با هشدار · ${fa(bad)} خطا یا ناموفق، از ${fa(parts.length)} فایل</td></tr></tfoot></table></div>`;
 }
 // One part: TTS -> post-processing; a file whose raw speed is far off (truncated, repeated or garbled
 // reading) is generated once more automatically.
@@ -961,34 +1029,43 @@ async function makeOnePart(p, head) {
     contents: [{ role: "user", parts: p.blocks.map(b => ({ text: b.text.join(" "), ...(b.style ? { speechMetadata: { style: b.style } } : {}) })) }],
     generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice: VOICE } } },
   };
+  const ui = { target: "audioStatus", stat: {}, limit: LIMIT.tts }, t = Date.now();
   let res = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    progress.label = `${head}: در حال ساخت صدا` + (attempt > 1 ? " (بار دوم: صدای قبلی سرعت غیرعادی داشت)" : "");
-    const raw = toWav(await gemini($("ttsModel").value.trim(), body));
-    status("audioStatus", "info", `${head}: تنظیم سرعت، مکث ها و شروع و پایان ...`);
-    const { blob, info } = await postProcess(raw, words);
-    const w = info?.wpmBefore || 0;
-    res = { raw, words, blob, info, odd: !!w && (w < 120 || w > 300), regenerated: attempt > 1 };
-    if (!res.odd) break;
-  }
+  try {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      ui.label = `${head}: در حال ساخت صدا` + (attempt > 1 ? " (بار دوم: صدای قبلی سرعت غیرعادی داشت)" : "");
+      const raw = toWav(await gemini($("ttsModel").value.trim(), body, ui));
+      status("audioStatus", "info", `${head}: تنظیم سرعت، مکث ها و شروع و پایان ...`);
+      const { blob, info } = await postProcess(raw, words);
+      const w = info?.wpmBefore || 0;
+      res = { raw, words, blob, info, odd: !!w && (w < 120 || w > 300), regenerated: attempt > 1 };
+      if (!res.odd) break;
+    }
+  } finally { (timing[p.name] ||= {}).audio = { sec: (Date.now() - t) / 1000, tries: ui.stat.tries, wait: ui.stat.wait }; }
   res.hash = await sha256(res.raw);
   res.seconds = await wavSeconds(res.blob);
   return res;
 }
-async function makeAudio(only, overwrite) {
-  const r = check("", $("out").value);
-  if (r.errors.length) { renderChecks(r); return status("audioStatus", "err", "اسکریپت هنوز خطا دارد (بخش ۲)."); }
-  noteTarget = "audioStatus"; busy = true;
-  const parts = r.parts.filter(p => !p.pending && (!only || only.includes(p.name)));
-  const todo = parts.filter(p => overwrite || !audio[p.name]);
-  const btns = [$("btnAudio"), $("btnConvert"), $("btnRetry"), $("btnOffline")]; btns.forEach(b => b.disabled = true);
+// Make the audio of the given parts. feed (optional): parts arrive one by one from the style job.
+async function makeAudio(only, overwrite, feed) {
+  let r = check("", $("out").value);
+  if (!feed) {
+    if (r.errors.length) { renderChecks(r); return status("audioStatus", "err", "اسکریپت هنوز خطا دارد (بخش ۲)."); }
+    feed = listFeed(r.parts.filter(p => !p.pending && (!only || only.includes(p.name)) && (overwrite || !audio[p.name])).map(p => p.name));
+    if (!job.t0 || job.end) { job.t0 = Date.now(); job.end = 0; }   // started by its own button (not right after styles)
+  }
+  lock(1);
   $("btnAudioRetry").hidden = true;
   const toFolder = await ensureFolder(false);
-  const failed = []; let made = 0, netFails = 0, stopped = "";
+  const failed = []; let made = 0, k = 0, netFails = 0, stopped = "";
   const t0 = Date.now();
+  if (feed.total()) status("audioStatus", "info", "صدای هر بخش به محض آماده شدن styleاش ساخته می شود ...");
   try {
-    for (const [k, p] of todo.entries()) {
-      const head = `بخش ${fa(k + 1)} از ${fa(todo.length)} (${p.name}.wav)`;
+    for (let name; (name = await feed.next()) !== null; k++) {
+      r = check("", $("out").value);
+      const p = r.parts.find(x => x.name === name);
+      if (!p || p.pending) { k--; continue; }
+      const head = `بخش ${fa(k + 1)} از ${fa(feed.total())} (${p.name}.wav)`;
       if (netFails >= 2) { audioFail[p.name] = "اتصال به گوگل قطع بود"; failed.push(p.name); continue; }
       const row = $("part-" + p.name); if (row) row.dataset.s = "work";
       try {
@@ -1002,15 +1079,14 @@ async function makeAudio(only, overwrite) {
         netFails = e.network ? netFails + 1 : 0;
         audioFail[p.name] = e.message.split("\n")[0]; failed.push(p.name);
       }
-      $("bar").style.width = ((k + 1) / todo.length * 100) + "%";
+      $("bar").style.width = ((k + 1) / Math.max(1, feed.total()) * 100) + "%";
       renderPartRows(r.parts); renderSummary(r.parts);
-      if (k < todo.length - 1) await sleep(1500);
     }
-  } finally { progress.label = ""; busy = false; btns.forEach(b => b.disabled = false); $("bar").style.width = "0"; renderPartRows(r.parts); renderSummary(r.parts); renderChecks(check("", $("out").value)); }
-  const saved = toFolder ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : (window.showDirectoryPicker ? " پوشه ای انتخاب نشده بود؛ «انتخاب پوشه» را بزنید (فایل های ساخته شده بعد از انتخاب، با Save ذخیره می شوند)." : " برای ذخیره، دکمه Save هر بخش را بزنید.");
+  } finally { job.end = Date.now(); lock(-1); $("bar").style.width = "0"; r = check("", $("out").value); renderPartRows(r.parts); renderSummary(r.parts); renderChecks(r); }
+  const saved = toFolder ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : (window.showDirectoryPicker ? " پوشه ای انتخاب نشده بود؛ «ذخیره همه فایل ها در پوشه» را بزنید." : " برای ذخیره، دکمه Save هر بخش را بزنید.");
   const pending = r.pending.length && !only ? `\nبخش های ${r.pending.join("، ")} style ندارند و ساخته نشدند (در بخش ۱ «تلاش دوباره»).` : "";
   if (stopped) status("audioStatus", "err", `${stopped}\nکار متوقف شد. ${fa(made)} فایل ساخته شد.`);
-  else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (${fa(fmt((Date.now() - t0) / 1000))}): ${fa(made)} از ${fa(todo.length)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
+  else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (صدا ${fa(fmt((Date.now() - t0) / 1000))} · کل کار ${fa(fmt((job.end - job.t0) / 1000))}): ${fa(made)} از ${fa(k)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
   lastAudioFailed = failed;
   $("btnAudioRetry").hidden = !failed.length;
   $("btnSaveAll").hidden = toFolder || !window.showDirectoryPicker || !Object.keys(audio).length;
