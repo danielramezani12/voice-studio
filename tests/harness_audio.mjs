@@ -13,7 +13,7 @@ const ctx = { console, atob, btoa, Blob, URL, crypto, setTimeout: (f) => { f(); 
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: {}, window: {}, location: { protocol: "file:", pathname: "/" } };
 vm.createContext(ctx);
-vm.runInContext(code + "\n;globalThis.__api = { trimPauses, postProcess, readWav, writeWav, wavSeconds, toWav };", ctx);
+vm.runInContext(code + "\n;globalThis.__api = { trimPauses, postProcess, readWav, writeWav, wavSeconds, toWav, timeStretch, speechSeconds, check, upgradeStyles, STYLE_PALETTE };", ctx);
 const api = ctx.__api;
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? "ok   " : "FAIL ") + msg); if (!cond) fails++; };
@@ -39,9 +39,35 @@ el("trimPauses").checked = true; el("maxPause").value = "0.8";
 const p1 = await api.postProcess(raw);
 const s0 = await api.wavSeconds(raw), s1 = await api.wavSeconds(p1.blob);
 ok(Math.abs((s0 - s1) - 1.6) < 0.03, `postProcess: ${s0.toFixed(2)} s -> ${s1.toFixed(2)} s`);
-el("trimPauses").checked = false;
+el("trimPauses").checked = false; el("fixSpeed").checked = false;
 const p2 = await api.postProcess(raw);
 ok(Math.abs(await api.wavSeconds(p2.blob) - s0) < 0.001, "option off: length unchanged");
+// speed: speech is 4 s of tone (pauses do not count)
+const zc = (a) => { let n = 0; for (let i = 1; i < a.length; i++) if ((a[i - 1] < 0) !== (a[i] < 0)) n++; return n; };
+ok(Math.abs(api.speechSeconds(x, rate) - 4) < 0.05, `speech time without pauses ~4 s (got ${api.speechSeconds(x, rate).toFixed(3)})`);
+const tone = parts[0], st = api.timeStretch(tone, rate, 1.3);
+ok(Math.abs(st.length / tone.length - 1.3) < 0.01, `time-stretch length x1.30 (got x${(st.length / tone.length).toFixed(3)})`);
+const f0 = zc(tone) / (tone.length / rate), f1 = zc(st.subarray(720, st.length - 1500)) / ((st.length - 2220) / rate);
+ok(Math.abs(f1 / f0 - 1) < 0.02, `pitch unchanged (${f0.toFixed(0)} -> ${f1.toFixed(0)} zero crossings/s)`);
+el("fixSpeed").checked = true; el("targetWpm").value = "150"; el("trimPauses").checked = false;
+let q = await api.postProcess(raw, 12);                       // 12 words / 4 s = 180 wpm -> x1.2
+ok(Math.abs(q.info.stretch - 1.2) < 0.01 && Math.abs(q.info.wpmAfter - 150) < 3, `180 wpm -> x${q.info.stretch.toFixed(2)}, measured after ${q.info.wpmAfter.toFixed(1)} wpm`);
+q = await api.postProcess(raw, 16);                           // 240 wpm -> needs x1.6, capped at x1.35
+ok(q.info.capped && Math.abs(q.info.stretch - 1.35) < 0.001, `240 wpm -> capped at x${q.info.stretch.toFixed(2)} (after ${q.info.wpmAfter.toFixed(0)} wpm)`);
+q = await api.postProcess(raw, 9);                            // 135 wpm: slower than target, never sped up
+ok(q.info.stretch === 1 && Math.abs(await api.wavSeconds(q.blob) - s0) < 0.001, "slower than target: untouched");
+el("trimPauses").checked = true;
+q = await api.postProcess(raw, 12);
+ok(q.info.pauses === 2 && Math.abs(q.info.wpmAfter - 150) < 3, `stretch then pause trim: ${q.info.pauses} pauses, ${q.info.wpmAfter.toFixed(1)} wpm, ${(await api.wavSeconds(q.blob)).toFixed(2)} s`);
+// speed of a 2-minute file
+const big = new Float32Array(rate * 120); for (let i = 0; i < big.length; i++) big[i] = 0.3 * Math.sin(i * 0.05 + Math.sin(i * 0.0007) * 20) * (Math.sin(i / 3000) > -0.3 ? 1 : 0);
+const t0 = Date.now(); api.timeStretch(big, rate, 1.35); const ms = Date.now() - t0;
+ok(ms < 5000, `2-minute file stretched in ${ms} ms`);
+// palette: every style passes the checks; old saved styles are upgraded
+const scr = api.STYLE_PALETTE.map((st, i) => `=== ${i + 1}\n# style: ${st}\nLine number ${i}.`).join("\n");
+const rc = api.check("", scr);
+ok(rc.errors.length === 0 && rc.warns.length === 0, `new style palette passes checks (errors ${rc.errors.length}, warns ${rc.warns.length})`);
+ok(api.upgradeStyles("# style: calm narrator, quietly tense\nText.") === "# style: calm narrator, slow pace, quietly tense\nText.", "old palette styles upgraded");
 ok(!/api\.github\.com|id="gh|\bloadHistory\b/.test(html), "no GitHub History code left in the page");
 ok(fetched.length === 0, "no network calls");
 console.log(fails ? `${fails} FAILED` : "all passed");

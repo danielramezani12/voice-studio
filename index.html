@@ -152,6 +152,13 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
         <input type="number" id="maxPause" min="0.3" max="3" step="0.1" value="0.8">
       </label>
     </div>
+    <div class="row">
+      <label class="check" for="fixSpeed"><input type="checkbox" id="fixSpeed" checked> سرعت به هدف برسد (کند کردن بدون تغییر زیر و بمی)</label>
+      <label for="targetWpm" style="flex:0 1 260px">سرعت هدف (کلمه در دقیقه، بدون حساب مکث ها)
+        <input type="number" id="targetWpm" min="100" max="220" step="5" value="150">
+      </label>
+    </div>
+    <p class="hint">styleها از Gemini صدای آرام تر می خواهند؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از هدف باشد، همان مقدار باقی مانده را کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
     <p class="status" id="audioStatus" hidden></p>
@@ -172,7 +179,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29a";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-11-29b";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const WPM_LONG = 145, WPM_SHORT = 150, SHORT_MAX = 59;
@@ -222,12 +229,14 @@ $("btnKeyTest").onclick = async () => {
 if (store.get("key", "")) status("keyStatus", "ok", `کلید ذخیره شده در این مرورگر آماده است (…${store.get("key", "").slice(-4)}).`);
 $("src").value = store.get("src", "");
 $("src").oninput = () => store.set("src", $("src").value);
-$("out").value = store.get("out", "");
+$("out").value = upgradeStyles(store.get("out", ""));
 $("out").oninput = () => store.set("out", $("out").value);
 $("episode").value = store.get("episode", "");
 $("episode").oninput = () => store.set("episode", $("episode").value);
 $("trimPauses").checked = store.get("trimPauses", true);
 $("maxPause").value = store.get("maxPause", 0.8);
+$("fixSpeed").checked = store.get("fixSpeed", true);
+$("targetWpm").value = store.get("targetWpm", 150);
 function showModels() { $("modelLine").textContent = `${$("ttsModel").value} · ${$("textModel").value}`; }
 showModels();
 
@@ -381,14 +390,20 @@ function structure(text) {
 /* ------------------------------------------------------------ step 1b: styles with Gemini */
 // A small, fixed palette keeps one consistent narrator across the whole episode.
 // Every style starts with the same anchor ("calm ... narrator"), so a style change shifts the mood, not the character.
+// Every style also asks for a slow pace (the voice reads ~220 wpm otherwise); the rest is fixed by the
+// in-browser speed adjustment after generation.
 const STYLE_PALETTE = [
-  "calm documentary narrator, unhurried",
-  "calm narrator, quietly tense",
-  "calm narrator, low and serious",
-  "calm narrator, warm and direct",
-  "calm narrator, dry and matter-of-fact",
-  "calm narrator, hushed and thoughtful",
+  "calm documentary narrator, slow unhurried pace",
+  "calm narrator, slow pace, quietly tense",
+  "calm narrator, slow pace, low and serious",
+  "calm narrator, slow pace, warm and direct",
+  "calm narrator, slow pace, dry and matter-of-fact",
+  "calm narrator, slow pace, hushed and thoughtful",
 ];
+// Styles of the earlier palette (scripts saved before the pace words) map to the new ones.
+const OLD_PALETTE = ["calm documentary narrator, unhurried", "calm narrator, quietly tense", "calm narrator, low and serious",
+  "calm narrator, warm and direct", "calm narrator, dry and matter-of-fact", "calm narrator, hushed and thoughtful"];
+function upgradeStyles(text) { return text.replace(/^(\s*#\s*style:\s*)(.+?)\s*$/gim, (m, a, st) => { const i = OLD_PALETTE.indexOf(st.trim()); return i < 0 ? m : a + STYLE_PALETTE[i]; }); }
 const PROMPT = `Turn this narration into a TTS script for Gemini TTS. The goal is ONE calm, natural documentary narrator from the first word to the last, like a person telling a true story, not an actor switching roles. Follow every rule.
 
 RULES
@@ -462,7 +477,7 @@ async function note(msg) { status(noteTarget, "info", msg); }
 
 // Map an old mood hint ("dry irony", "slow, final") to the closest palette style.
 function paletteFor(hint) {
-  const h = (hint || "").toLowerCase();
+  const h = (hint || "").toLowerCase().replace(/\bslow( unhurried)? pace\b/g, " ");   // the pace words are in every style
   if (!h) return null;
   if (/hush|whisper|wistful|reflect|thoughtful|quiet/.test(h)) return STYLE_PALETTE[5];
   if (/dry|iron|matter|amused|deadpan|wry/.test(h)) return STYLE_PALETTE[4];
@@ -730,8 +745,10 @@ function qcTag(p, a) {
   if (dup) { lvl = "fail"; msgs.push("DUPLICATE"); }
   if (short && a.seconds > SHORT_MAX) { lvl = "fail"; msgs.push(`over ${SHORT_MAX}s`); }
   if (Math.abs(a.seconds - exp) / exp > 0.25 && lvl !== "fail") { lvl = "warn"; msgs.push(`${Math.round((a.seconds - exp) / exp * 100)}% vs estimate`); }
-  const cut = a.info?.pauses ? ` <span class="tag ok" title="pauses shortened">${a.info.pauses} pauses −${a.info.removed.toFixed(1)}s</span>` : "";
-  return `<span class="tag ${lvl}">${fmt(a.seconds)} ${msgs.join(" · ") || "OK"}</span>${cut}`;
+  const i = a.info || {};
+  const speed = i.wpmBefore ? ` <span class="tag ${i.capped ? "warn" : "ok"}" title="سرعت بدون مکث ها، کلمه در دقیقه">سرعت ${Math.round(i.wpmBefore)}${i.stretch > 1.005 ? ` ← ${Math.round(i.wpmAfter)} (×${i.stretch.toFixed(2)})` : ""}${i.capped ? " · به سقف رسید" : ""}</span>` : "";
+  const cut = i.pauses ? ` <span class="tag ok" title="مکث های کوتاه شده">${i.pauses} مکث −${i.removed.toFixed(1)} ثانیه</span>` : "";
+  return `<span class="tag ${lvl}">${fmt(a.seconds)} ${msgs.join(" · ") || "OK"}</span>${speed}${cut}`;
 }
 async function makeAudio(only, overwrite) {
   const r = check("", $("out").value);
@@ -752,10 +769,12 @@ async function makeAudio(only, overwrite) {
       const resp = await gemini($("ttsModel").value.trim(), body);
       const raw = toWav(resp);
       const hash = await sha256(raw);
-      const { blob, info } = await postProcess(raw);
+      const words = wordsIn(p.blocks.map(b => b.text.join(" ")).join(" "));
+      status("audioStatus", "info", `${p.name}.wav ساخته شد؛ تنظیم سرعت و مکث ها ...`);
+      const { blob, info } = await postProcess(raw, words);
       const seconds = await wavSeconds(blob);
       if (audio[p.name]) URL.revokeObjectURL(audio[p.name].url);
-      audio[p.name] = { raw, blob, url: URL.createObjectURL(blob), seconds, hash, info };
+      audio[p.name] = { raw, words, blob, url: URL.createObjectURL(blob), seconds, hash, info };
       if (dirHandle) await saveFile(p.name + ".wav", blob, false);
       done++; $("bar").style.width = (done / parts.length * 100) + "%";
       renderPartRows(r.parts);
@@ -771,11 +790,24 @@ $("btnAudio").onclick = () => makeAudio(null, false);
 
 /* ------------------------------------------------------------ post-processing (in the browser, after generation) */
 // Every generated file keeps its raw version; the saved file is postProcess(raw), so a settings change can redo it.
+// Order: measure speed -> slow down (time-stretch, pitch kept) -> shorten pauses (stretching lengthens them too).
 function maxPauseSec() { const v = Number($("maxPause").value); return v >= 0.3 && v <= 3 ? v : 0.8; }
-async function postProcess(raw) {
+function targetWpm() { const v = Number($("targetWpm").value); return v >= 100 && v <= 220 ? v : 150; }
+const MAX_STRETCH = 1.35, MIN_PAUSE = 0.25;               // silences of 0.25 s or more count as pauses, not speech
+async function postProcess(raw, words) {
   let pcm = readWav(new Uint8Array(await raw.arrayBuffer()));
   if (!pcm) return { blob: raw, info: null };               // unknown format: leave untouched
-  const info = { pauses: 0, removed: 0 };
+  const info = { pauses: 0, removed: 0, stretch: 1, capped: false, wpmBefore: 0, wpmAfter: 0 };
+  const speechSec = speechSeconds(pcm.samples, pcm.rate);
+  if (words && speechSec > 1) {
+    info.wpmBefore = info.wpmAfter = words / speechSec * 60;
+    if ($("fixSpeed").checked && info.wpmBefore > targetWpm() * 1.01) {
+      const want = info.wpmBefore / targetWpm();
+      info.stretch = Math.min(want, MAX_STRETCH); info.capped = want > MAX_STRETCH + 0.005;
+      pcm = { ...pcm, samples: timeStretch(pcm.samples, pcm.rate, info.stretch) };
+      info.wpmAfter = words / speechSeconds(pcm.samples, pcm.rate) * 60;
+    }
+  }
   if ($("trimPauses").checked) {
     const r = trimPauses(pcm.samples, pcm.rate, maxPauseSec());
     pcm = { ...pcm, samples: r.samples }; info.pauses = r.pauses; info.removed = r.removed;
@@ -809,20 +841,31 @@ function writeWav(samples, rate) {
 /* Shorten every silence longer than maxSec down to maxSec. Silence = 10 ms frames whose RMS is 40 dB
    below the loudest frame (and under -30 dBFS). Half of the kept pause stays at each edge, so breaths
    and word endings are not touched; the join is a short crossfade between two quiet spots. */
-function trimPauses(x, rate, maxSec) {
-  const F = Math.round(rate * 0.01), nF = Math.floor(x.length / F);
-  if (nF < 2) return { samples: x, pauses: 0, removed: 0 };
+// Silent runs as [startFrame, endFrame) of 10 ms frames.
+function silentRuns(x, rate) {
+  const F = Math.round(rate * 0.01), nF = Math.floor(x.length / F), runs = [];
+  if (nF < 2) return { F, runs };
   const rms = new Float32Array(nF); let peak = 0;
   for (let f = 0; f < nF; f++) { let s = 0; for (let i = f * F; i < (f + 1) * F; i++) s += x[i] * x[i]; rms[f] = Math.sqrt(s / F); if (rms[f] > peak) peak = rms[f]; }
   const thr = Math.min(Math.max(peak * 0.01, 0.0015), 0.0316);
-  const keepF = Math.round(maxSec * 100), cuts = [];       // [startSample, endSample) to remove
   for (let f = 0; f < nF;) {
     if (rms[f] >= thr) { f++; continue; }
     let e = f; while (e < nF && rms[e] < thr) e++;
-    if (e === nF) e = Math.ceil(x.length / F);             // silence runs to the end of the file
-    if (e - f > keepF) { const head = Math.floor(keepF / 2); cuts.push([(f + head) * F, Math.min(x.length, (e - (keepF - head)) * F)]); }
+    runs.push([f, e === nF ? Math.ceil(x.length / F) : e]);  // a run to the end of the file includes the last partial frame
     f = e;
   }
+  return { F, runs };
+}
+// Seconds of speech: the file minus every pause of MIN_PAUSE or longer (short gaps inside speech still count).
+function speechSeconds(x, rate) {
+  const { F, runs } = silentRuns(x, rate), min = Math.round(MIN_PAUSE * 100);
+  const pause = runs.reduce((n, [a, b]) => n + (b - a >= min ? Math.min(x.length, b * F) - a * F : 0), 0);
+  return (x.length - pause) / rate;
+}
+function trimPauses(x, rate, maxSec) {
+  const { F, runs } = silentRuns(x, rate);
+  const keepF = Math.round(maxSec * 100), cuts = [];       // [startSample, endSample) to remove
+  for (const [f, e] of runs) if (e - f > keepF) { const head = Math.floor(keepF / 2); cuts.push([(f + head) * F, Math.min(x.length, (e - (keepF - head)) * F)]); }
   if (!cuts.length) return { samples: x, pauses: 0, removed: 0 };
   const X = Math.min(F, 240), out = new Float32Array(x.length - cuts.reduce((n, [a, b]) => n + (b - a), 0));
   let o = 0, from = 0;
@@ -834,12 +877,44 @@ function trimPauses(x, rate, maxSec) {
   out.set(x.subarray(from), o);
   return { samples: out, pauses: cuts.length, removed: (x.length - out.length) / rate };
 }
+/* WSOLA time-stretch: makes speech `ratio` times longer without changing its pitch. 30 ms Hann frames at
+   50% overlap; each frame is taken from near its nominal input position (±8 ms), where it best continues
+   the previous frame, so the waveform stays smooth. Search is coarse (every 4th sample) then refined. */
+function timeStretch(x, rate, ratio) {
+  if (ratio <= 1.001 || x.length < rate * 0.1) return x;
+  const W = 2 * Math.round(rate * 0.015), Hs = W / 2, D = Math.round(rate * 0.008), n = x.length;
+  const win = new Float32Array(W); for (let i = 0; i < W; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / W);
+  const outLen = Math.ceil(n * ratio) + W, out = new Float32Array(outLen), wsum = new Float32Array(outLen);
+  const corr = (p, q, step) => { let s = 0; for (let i = 0; i < W; i += step) s += x[p + i] * x[q + i]; return s; };
+  let prev = 0;
+  for (let k = 0; ; k++) {
+    const o = k * Hs, nominal = Math.round(o / ratio);
+    if (nominal + W > n || o + W > outLen) break;
+    let p = nominal;
+    const nat = prev + Hs;                                    // natural continuation of the previous frame
+    if (k > 0 && nat + W <= n) {
+      const lo = Math.max(0, nominal - D), hi = Math.min(n - W, nominal + D);
+      let best = -Infinity;
+      for (let q = lo; q <= hi; q += 4) { const c = corr(nat, q, 4); if (c > best) { best = c; p = q; } }
+      const c0 = p;
+      for (let q = Math.max(lo, c0 - 3); q <= Math.min(hi, c0 + 3); q++) { const c = corr(nat, q, 1); if (q === Math.max(lo, c0 - 3) || c > best) { best = c; p = q; } }
+    }
+    for (let i = 0; i < W; i++) { out[o + i] += x[p + i] * win[i]; wsum[o + i] += win[i]; }
+    prev = p;
+  }
+  const len = Math.min(outLen, Math.round(n * ratio));
+  const y = new Float32Array(len);
+  for (let i = 0; i < len; i++) y[i] = wsum[i] > 1e-3 ? out[i] / wsum[i] : 0;
+  return y;
+}
 async function reprocessAll() {
   store.set("trimPauses", $("trimPauses").checked); store.set("maxPause", maxPauseSec());
+  store.set("fixSpeed", $("fixSpeed").checked); store.set("targetWpm", targetWpm());
   const names = Object.keys(audio);
   if (!names.length) return;
   for (const n of names) {
-    const a = audio[n], { blob, info } = await postProcess(a.raw);
+    status("audioStatus", "info", `پردازش دوباره ${n}.wav ...`);
+    const a = audio[n], { blob, info } = await postProcess(a.raw, a.words);
     URL.revokeObjectURL(a.url);
     Object.assign(a, { blob, info, url: URL.createObjectURL(blob), seconds: await wavSeconds(blob) });
     if (dirHandle) await saveFile(n + ".wav", blob, false);
@@ -849,6 +924,8 @@ async function reprocessAll() {
 }
 $("trimPauses").onchange = reprocessAll;
 $("maxPause").onchange = reprocessAll;
+$("fixSpeed").onchange = reprocessAll;
+$("targetWpm").onchange = reprocessAll;
 
 function toWav(resp) {
   const chunks = [];

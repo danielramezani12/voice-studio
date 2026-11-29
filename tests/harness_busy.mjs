@@ -15,7 +15,7 @@ const goodText = (body) => {
   const sk = body.contents[0].parts[0].text.split("<<<\n")[1].split("\n>>>")[0];
   const out = [];
   for (const line of sk.split("\n")) {
-    if (line.startsWith("===")) { out.push(line, "# style: calm documentary narrator, unhurried"); continue; }
+    if (line.startsWith("===")) { out.push(line, "# style: calm documentary narrator, slow unhurried pace"); continue; }
     if (line.trim()) out.push(line.replace(/^\[[^\]]+\]\s*/, "").replace(/\bDVDs\b/, "D-V-Ds"));
   }
   return out.join("\n");
