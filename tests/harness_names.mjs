@@ -27,7 +27,7 @@ const fakeFetch = async (url, opt = {}) => {
   if (/tts/.test(model)) obj = { candidates: [{ content: { parts: [{ inlineData: { data: speechPcm(ctx.__api.wordsIn(body.contents[0].parts.map(p => p.text).join(" "))) } }] } }] };
   else {
     const sk = body.contents[0].parts[0].text.split("<<<\n")[1].split("\n>>>")[0], lines = sk.split("\n");
-    obj = { candidates: [{ content: { parts: [{ text: [lines[0], "# style: calm documentary narrator, slow unhurried pace", ...lines.slice(1).filter(l => l.trim())].join("\n") }] } }] };
+    obj = { candidates: [{ content: { parts: [{ text: [lines[0], "# style: engaged documentary narrator, steady pace, lightly energetic", ...lines.slice(1).filter(l => l.trim())].join("\n") }] } }] };
   }
   return { ok: true, status: 200, text: async () => JSON.stringify(obj) };
 };

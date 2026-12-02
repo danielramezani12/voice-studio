@@ -68,19 +68,24 @@ ok(ms < 5000, `2-minute file stretched in ${ms} ms`);
 const scr = api.STYLE_PALETTE.map((st, i) => `=== ${i + 1}\n# style: ${st}\nLine number ${i}.`).join("\n");
 const rc = api.check("", scr);
 ok(rc.errors.length === 0 && rc.warns.length === 0, `new style palette passes checks (errors ${rc.errors.length}, warns ${rc.warns.length})`);
-ok(api.upgradeStyles("# style: calm narrator, quietly tense\nText.") === "# style: calm narrator, slow pace, quietly tense\nText.", "old palette styles upgraded");
+ok(api.upgradeStyles("# style: calm narrator, quietly tense\nText.") === "# style: engaged narrator, steady pace, quietly tense\nText.", "old palette styles upgraded");
+ok(api.upgradeStyles("# style: calm documentary narrator, slow unhurried pace\nText.") === "# style: engaged documentary narrator, steady pace, lightly energetic\nText.", "calm/slow palette (before 2026-12-02) upgraded to the more energetic one");
+ok(api.STYLE_PALETTE.every(st => /steady pace/.test(st) && !/slow/.test(st)) && /lightly energetic/.test(api.STYLE_PALETTE[0]), "palette: steady pace (not slow), a little energy");
 ok(!/api\.github\.com|id="gh|\bloadHistory\b/.test(html), "no GitHub History code left in the page");
 ok(fetched.length === 0, "no network calls");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;
 // regression: a saved script in the browser must not break the start of the page
 {
-  const saved = { "br-vs:out": JSON.stringify("// x\n\n=== 1\n# style: calm narrator, quietly tense\nHello there.\n") };
+  const saved = { "br-vs:out": JSON.stringify("// x\n\n=== 1\n# style: calm narrator, quietly tense\nHello there.\n"), "br-vs:targetWpm": "150" };
   const els2 = {}; const el2 = (id) => els2[id] ??= { id, value: "", checked: false, textContent: "", innerHTML: "", hidden: false, disabled: false, className: "", dataset: {}, style: {}, appendChild() {}, querySelector() { return el2(id + "_q"); }, select() {}, addEventListener() {} };
   const ctx2 = { ...ctx, document: { getElementById: el2, createElement: () => el2("t" + Math.random()), body: { appendChild() {} } }, localStorage: { getItem: (k) => saved[k] ?? null, setItem() {}, removeItem() {} } };
   vm.createContext(ctx2);
   let err = null; try { vm.runInContext(code, ctx2); } catch (e) { err = e; }
   console.log((err ? "FAIL " : "ok   ") + "page starts with a saved script" + (err ? ": " + err.message : ""));
-  console.log((/slow pace, quietly tense/.test(el2("out").value) ? "ok   " : "FAIL ") + "saved old style upgraded on start");
-  if (err || !/slow pace, quietly tense/.test(el2("out").value)) process.exitCode = 1;
+  console.log((/steady pace, quietly tense/.test(el2("out").value) ? "ok   " : "FAIL ") + "saved old style upgraded on start");
+  if (err || !/steady pace, quietly tense/.test(el2("out").value)) process.exitCode = 1;
+  // the old default target (150 saved by earlier versions) moves to 165 once
+  const tw = Number(el2("targetWpm").value);
+  console.log((tw === 165 ? "ok   " : "FAIL ") + `default speed target 165 wpm (saved 150 moved to 165; got ${tw})`); if (tw !== 165) process.exitCode = 1;
 }

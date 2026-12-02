@@ -172,10 +172,10 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     <div class="row">
       <label class="check" for="fixSpeed"><input type="checkbox" id="fixSpeed" checked> سرعت به هدف برسد (کند کردن بدون تغییر زیر و بمی)</label>
       <label for="targetWpm" style="flex:0 1 260px">سرعت هدف (کلمه در دقیقه، بدون حساب مکث ها)
-        <input type="number" id="targetWpm" min="100" max="220" step="5" value="150">
+        <input type="number" id="targetWpm" min="100" max="220" step="5" value="165">
       </label>
     </div>
-    <p class="hint">styleها از Gemini صدای آرام تر می خواهند؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از هدف باشد، همان مقدار باقی مانده را کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
+    <p class="hint">styleها از Gemini لحنی کمی پرانرژی با سرعت یکنواخت می خواهند (هدف پیش فرض ۱۶۵ کلمه در دقیقه)؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از هدف باشد، همان مقدار باقی مانده را کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
     <label class="check" for="cleanEdges"><input type="checkbox" id="cleanEdges" checked> شروع و پایان تمیز: ۰٫۱۵ ثانیه سکوت در اول و ۰٫۵ ثانیه در آخر هر فایل، با محو شدن خیلی کوتاه (بدون صدای تق)</label>
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
@@ -209,7 +209,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-11-29g";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-02a";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -219,7 +219,7 @@ const SHORT_MAX = 59;
 const OVERALL_RATIO = 0.775;
 function wpmEst(name) {
   const on = $("fixSpeed").checked, t = Number($("targetWpm").value);
-  return on ? (t >= 100 && t <= 220 ? t : 150) * OVERALL_RATIO : (/^short/i.test(name || "") ? 150 : 145);
+  return on ? (t >= 100 && t <= 220 ? t : 165) * OVERALL_RATIO : (/^short/i.test(name || "") ? 150 : 145);
 }
 const FULL_STORY = "The full story is on the channel.";
 const EVENT_TAGS = ["short pause","long pause","breath","sigh","exhales","gasp","chuckle","laugh","tsk","throat-clearing","whispers"];
@@ -274,7 +274,8 @@ $("episode").oninput = () => store.set("episode", $("episode").value);
 $("trimPauses").checked = store.get("trimPauses", true);
 $("maxPause").value = store.get("maxPause", 0.8);
 $("fixSpeed").checked = store.get("fixSpeed", true);
-$("targetWpm").value = store.get("targetWpm", 150);
+// 2026-12-02: the default target went from 150 to 165 wpm; a 150 saved by earlier versions moves to 165 once.
+$("targetWpm").value = (() => { let t = store.get("targetWpm", 165); if (t === 150 && !store.get("wpm165", false)) { t = 165; store.set("targetWpm", t); } store.set("wpm165", true); return t; })();
 $("cleanEdges").checked = store.get("cleanEdges", true);
 $("autoAudio").checked = store.get("autoAudio", true);
 $("thinking").value = store.get("thinking", "low");
@@ -478,22 +479,26 @@ function structure(text) {
 
 /* ------------------------------------------------------------ step 1b: styles with Gemini */
 // A small, fixed palette keeps one consistent narrator across the whole episode.
-// Every style starts with the same anchor ("calm ... narrator"), so a style change shifts the mood, not the character.
-// Every style also asks for a slow pace (the voice reads ~220 wpm otherwise); the rest is fixed by the
+// Every style starts with the same anchor ("engaged ... narrator"), so a style change shifts the mood, not the character.
+// 2026-12-02: a little more energy ("engaged", "lightly energetic") and a steady pace instead of a slow one,
+// for the 165 wpm target (the voice reads ~220 wpm without pace words); the rest is fixed by the
 // in-browser speed adjustment after generation.
 const STYLE_PALETTE = [
-  "calm documentary narrator, slow unhurried pace",
-  "calm narrator, slow pace, quietly tense",
-  "calm narrator, slow pace, low and serious",
-  "calm narrator, slow pace, warm and direct",
-  "calm narrator, slow pace, dry and matter-of-fact",
-  "calm narrator, slow pace, hushed and thoughtful",
+  "engaged documentary narrator, steady pace, lightly energetic",
+  "engaged narrator, steady pace, quietly tense",
+  "engaged narrator, steady pace, low and serious",
+  "engaged narrator, steady pace, warm and direct",
+  "engaged narrator, steady pace, dry and matter-of-fact",
+  "engaged narrator, steady pace, hushed and thoughtful",
 ];
+// The palette before 2026-12-02 (calm, slow pace): scripts saved with it map to the new styles.
+const SLOW_PALETTE = ["calm documentary narrator, slow unhurried pace", "calm narrator, slow pace, quietly tense", "calm narrator, slow pace, low and serious",
+  "calm narrator, slow pace, warm and direct", "calm narrator, slow pace, dry and matter-of-fact", "calm narrator, slow pace, hushed and thoughtful"];
 // Styles of the earlier palette (scripts saved before the pace words) map to the new ones.
 const OLD_PALETTE = ["calm documentary narrator, unhurried", "calm narrator, quietly tense", "calm narrator, low and serious",
   "calm narrator, warm and direct", "calm narrator, dry and matter-of-fact", "calm narrator, hushed and thoughtful"];
-function upgradeStyles(text) { return text.replace(/^(\s*#\s*style:\s*)(.+?)\s*$/gim, (m, a, st) => { const i = OLD_PALETTE.indexOf(st.trim()); return i < 0 ? m : a + STYLE_PALETTE[i]; }); }
-const PROMPT = `Turn this narration into a TTS script for Gemini TTS. The goal is ONE calm, natural documentary narrator from the first word to the last, like a person telling a true story, not an actor switching roles. Follow every rule.
+function upgradeStyles(text) { return text.replace(/^(\s*#\s*style:\s*)(.+?)\s*$/gim, (m, a, st) => { const t = st.trim(), i = Math.max(OLD_PALETTE.indexOf(t), SLOW_PALETTE.indexOf(t)); return i < 0 ? m : a + STYLE_PALETTE[i]; }); }
+const PROMPT = `Turn this narration into a TTS script for Gemini TTS. The goal is ONE natural, engaged documentary narrator with a little energy, from the first word to the last, like a person telling a true story, not an actor switching roles. Follow every rule.
 
 RULES
 1. Do not change, add, remove or reorder any spoken word. You may only: group lines into blocks, adjust punctuation (commas, --, ...), write letters that are spoken one by one with hyphens (CEO -> C-E-O, DVDs -> D-V-Ds), and CAPITALIZE at most one key word per part, only where a narrator would really stress it.
@@ -587,7 +592,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // Map an old mood hint ("dry irony", "slow, final") to the closest palette style.
 function paletteFor(hint) {
-  const h = (hint || "").toLowerCase().replace(/\bslow( unhurried)? pace\b/g, " ");   // the pace words are in every style
+  const h = (hint || "").toLowerCase().replace(/\b(slow( unhurried)?|steady) pace\b|\blightly energetic\b/g, " ");   // the pace words are in every style
   if (!h) return null;
   if (/hush|whisper|wistful|reflect|thoughtful|quiet/.test(h)) return STYLE_PALETTE[5];
   if (/dry|iron|matter|amused|deadpan|wry/.test(h)) return STYLE_PALETTE[4];
@@ -1127,7 +1132,7 @@ $("btnAudioRetry").onclick = async () => { await ensureFolder(true); makeAudio(l
 // Every generated file keeps its raw version; the saved file is postProcess(raw), so a settings change can redo it.
 // Order: measure speed -> slow down (time-stretch, pitch kept) -> shorten pauses (stretching lengthens them too).
 function maxPauseSec() { const v = Number($("maxPause").value); return v >= 0.3 && v <= 3 ? v : 0.8; }
-function targetWpm() { const v = Number($("targetWpm").value); return v >= 100 && v <= 220 ? v : 150; }
+function targetWpm() { const v = Number($("targetWpm").value); return v >= 100 && v <= 220 ? v : 165; }
 const MAX_STRETCH = 1.35, MIN_PAUSE = 0.25;               // silences of 0.25 s or more count as pauses, not speech
 async function postProcess(raw, words) {
   let pcm = readWav(new Uint8Array(await raw.arrayBuffer()));
