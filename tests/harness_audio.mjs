@@ -13,7 +13,7 @@ const ctx = { console, atob, btoa, Blob, URL, crypto, setTimeout: (f) => { f(); 
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: {}, window: {}, location: { protocol: "file:", pathname: "/" } };
 vm.createContext(ctx);
-vm.runInContext(code + "\n;globalThis.__api = { trimPauses, postProcess, readWav, writeWav, wavSeconds, toWav, timeStretch, speechSeconds, check, upgradeStyles, STYLE_PALETTE };", ctx);
+vm.runInContext(code + "\n;globalThis.__api = { trimPauses, postProcess, readWav, writeWav, wavSeconds, toWav, timeStretch, speechSeconds, check, upgradeStyles, STYLE_PALETTE, LIVELY, CALM, PROMPT, SPEED_BAND };", ctx);
 const api = ctx.__api;
 el("cleanEdges").checked = false;   // edges are tested in harness_long.mjs; here lengths must match exactly
 let fails = 0;
@@ -57,6 +57,10 @@ q = await api.postProcess(raw, 16);                           // 240 wpm -> need
 ok(q.info.capped && Math.abs(q.info.stretch - 1.35) < 0.001, `240 wpm -> capped at x${q.info.stretch.toFixed(2)} (after ${q.info.wpmAfter.toFixed(0)} wpm)`);
 q = await api.postProcess(raw, 9);                            // 135 wpm: slower than target, never sped up
 ok(q.info.stretch === 1 && Math.abs(await api.wavSeconds(q.blob) - s0) < 0.001, "slower than target: untouched");
+q = await api.postProcess(raw, 10.2);                         // 153 wpm: inside the band (target ±5), untouched
+ok(api.SPEED_BAND === 5 && q.info.stretch === 1, `153 wpm with target 150: inside the band, untouched`);
+q = await api.postProcess(raw, 10.5);                         // 157.5 wpm: above the band -> slowed to the target itself
+ok(q.info.stretch > 1 && Math.abs(q.info.wpmAfter - 150) < 3, `157.5 wpm: above the band, slowed to ${q.info.wpmAfter.toFixed(1)} wpm`);
 el("trimPauses").checked = true;
 q = await api.postProcess(raw, 12);
 ok(q.info.pauses === 2 && Math.abs(q.info.wpmAfter - 150) < 3, `stretch then pause trim: ${q.info.pauses} pauses, ${q.info.wpmAfter.toFixed(1)} wpm, ${(await api.wavSeconds(q.blob)).toFixed(2)} s`);
@@ -64,10 +68,15 @@ ok(q.info.pauses === 2 && Math.abs(q.info.wpmAfter - 150) < 3, `stretch then pau
 const big = new Float32Array(rate * 120); for (let i = 0; i < big.length; i++) big[i] = 0.3 * Math.sin(i * 0.05 + Math.sin(i * 0.0007) * 20) * (Math.sin(i / 3000) > -0.3 ? 1 : 0);
 const t0 = Date.now(); api.timeStretch(big, rate, 1.35); const ms = Date.now() - t0;
 ok(ms < 5000, `2-minute file stretched in ${ms} ms`);
-// palette: every style passes the checks; old saved styles are upgraded
-const scr = api.STYLE_PALETTE.map((st, i) => `=== ${i + 1}\n# style: ${st}\nLine number ${i}.`).join("\n");
+// palette: every style passes the checks (rotating livelier/calmer); old saved styles are upgraded
+const P = api.STYLE_PALETTE, part = (n, idx) => `=== ${n}\n` + idx.map((i, k) => `# style: ${P[i]}\nLine ${n} ${k}.`).join("\n");
+const scr = part(1, [0, 2, 3, 5]) + "\n" + part(2, [1, 4, 0]);
 const rc = api.check("", scr);
 ok(rc.errors.length === 0 && rc.warns.length === 0, `new style palette passes checks (errors ${rc.errors.length}, warns ${rc.warns.length})`);
+ok(api.LIVELY.length === 3 && api.CALM.length === 3 && new Set([...api.LIVELY, ...api.CALM]).size === 6 && [...api.LIVELY, ...api.CALM].every(st => P.includes(st)), "energy groups: the same 6 palette styles, 3 livelier + 3 calmer");
+const flat = api.check("", part(1, [0, 1, 0]));
+ok(flat.warns.some(w => /دو بلوک پشت سر هم/.test(w)) && flat.warns.some(w => /فقط 2 style/.test(w)), "check warns: two livelier blocks in a row, and fewer than 3 styles in a long part");
+ok(/rise and fall/.test(api.PROMPT) && /Alternate/.test(api.PROMPT) && P.every(st => api.PROMPT.includes(st)) && !/for most of the text/.test(api.PROMPT), "prompt: rotate between the 6 styles so the energy rises and falls");
 ok(api.upgradeStyles("# style: calm narrator, quietly tense\nText.") === "# style: engaged narrator, steady pace, quietly tense\nText.", "old palette styles upgraded");
 ok(api.upgradeStyles("# style: calm documentary narrator, slow unhurried pace\nText.") === "# style: engaged documentary narrator, steady pace, lightly energetic\nText.", "calm/slow palette (before 2026-12-02) upgraded to the more energetic one");
 ok(api.STYLE_PALETTE.every(st => /steady pace/.test(st) && !/slow/.test(st)) && /lightly energetic/.test(api.STYLE_PALETTE[0]), "palette: steady pace (not slow), a little energy");

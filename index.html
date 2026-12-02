@@ -175,7 +175,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
         <input type="number" id="targetWpm" min="100" max="220" step="5" value="165">
       </label>
     </div>
-    <p class="hint">styleها از Gemini لحنی کمی پرانرژی با سرعت یکنواخت می خواهند (هدف پیش فرض ۱۶۵ کلمه در دقیقه)؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از هدف باشد، همان مقدار باقی مانده را کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
+    <p class="hint">styleها از Gemini لحنی با انرژی بالا و پایین (چرخش بین همان ۶ style ثابت) و سرعت یکنواخت می خواهند (هدف پیش فرض ۱۶۵ کلمه در دقیقه)؛ بعد برنامه سرعت واقعی هر فایل را (بدون مکث ها) اندازه می گیرد و فقط اگر تندتر از محدوده هدف (هدف ±۵، یعنی ۱۶۰ تا ۱۷۰) باشد، آن را تا خود هدف کند می کند، حداکثر ۱٫۳۵ برابر. اگر بیشتر لازم باشد، کنار فایل هشدار می آید. فایل تندتر از هدف هیچ وقت تند نمی شود.</p>
     <label class="check" for="cleanEdges"><input type="checkbox" id="cleanEdges" checked> شروع و پایان تمیز: ۰٫۱۵ ثانیه سکوت در اول و ۰٫۵ ثانیه در آخر هر فایل، با محو شدن خیلی کوتاه (بدون صدای تق)</label>
     <p class="hint">بعد از ساخت، در همین مرورگر هر سکوت بلندتر از این مقدار به همین اندازه کوتاه می شود (کلمه ای بریده نمی شود). نسخه اصلی نگه داشته می شود؛ با عوض کردن این تنظیم، همه فایل ها دوباره پردازش می شوند. یکسان کردن بلندی صدا در رندر انجام می شود.</p>
     <div class="bar" aria-hidden="true"><i id="bar"></i></div>
@@ -209,7 +209,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-02a";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-02b";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -491,6 +491,11 @@ const STYLE_PALETTE = [
   "engaged narrator, steady pace, dry and matter-of-fact",
   "engaged narrator, steady pace, hushed and thoughtful",
 ];
+// 2026-12-02b: the energy rises and falls by rotating between these same six styles (no new styles).
+// Livelier: lightly energetic, quietly tense, warm and direct. Calmer: low and serious, dry, hushed.
+const LIVELY = [0, 1, 3].map(i => STYLE_PALETTE[i]), CALM = [2, 4, 5].map(i => STYLE_PALETTE[i]);
+// Partner in the other group (used offline): energetic <-> dry, tense <-> serious, warm <-> hushed.
+const ENERGY_PARTNER = Object.fromEntries([[0, 4], [1, 2], [3, 5]].flatMap(([a, b]) => [[STYLE_PALETTE[a], STYLE_PALETTE[b]], [STYLE_PALETTE[b], STYLE_PALETTE[a]]]));
 // The palette before 2026-12-02 (calm, slow pace): scripts saved with it map to the new styles.
 const SLOW_PALETTE = ["calm documentary narrator, slow unhurried pace", "calm narrator, slow pace, quietly tense", "calm narrator, slow pace, low and serious",
   "calm narrator, slow pace, warm and direct", "calm narrator, slow pace, dry and matter-of-fact", "calm narrator, slow pace, hushed and thoughtful"];
@@ -503,10 +508,13 @@ const PROMPT = `Turn this narration into a TTS script for Gemini TTS. The goal i
 RULES
 1. Do not change, add, remove or reorder any spoken word. You may only: group lines into blocks, adjust punctuation (commas, --, ...), write letters that are spoken one by one with hyphens (CEO -> C-E-O, DVDs -> D-V-Ds), and CAPITALIZE at most one key word per part, only where a narrator would really stress it.
 2. Keep every "=== <name>" line exactly as it is, in the same place. Do not add or remove parts.
-3. Few blocks. Inside each part, start each block with a line "# style: <style>" followed by the block's text. Use 2 to 4 blocks per long part and 1 to 3 per Short. Change the block only when the mood clearly changes for several sentences, never for a single sentence. Two blocks in a row never have the same style.
+3. Few blocks. Inside each part, start each block with a line "# style: <style>" followed by the block's text. Use 3 to 5 blocks per long part and 2 to 3 per Short (1 only if the Short is very short). Each block is at least two full sentences, never a single sentence. Two blocks in a row never have the same style.
 4. Styles come ONLY from this list, copied exactly:
 ${STYLE_PALETTE.map(s => "   - " + s).join("\n")}
-   Use "${STYLE_PALETTE[0]}" for most of the text. Use the others only where they clearly fit: tension, grave facts, speaking to the listener or asking them a question, dry irony, the final reveal.
+   The energy must gently rise and fall, by rotating between these styles (it is still the same narrator, never a new character):
+   - Livelier: ${LIVELY.map(s => '"' + s + '"').join(", ")}.
+   - Calmer: ${CALM.map(s => '"' + s + '"').join(", ")}.
+   Alternate: after a livelier block comes a calmer one, and after a calmer block a livelier one. Each long part uses at least 3 different styles, and "${STYLE_PALETTE[0]}" covers at most half of a part. Pick within each group by meaning: tension, grave facts, speaking to the listener or asking them a question, dry irony, a quiet reflection or the final reveal.
 5. Let punctuation carry the rhythm. Do not add <short pause>. Add <long pause> only right after a direct question to the listener (for example "So, what would you do? <long pause>"), at most one per part. Never use any other tag, and never use square brackets: they are read aloud.
 6. Output only the script. No explanations, no code fences.
 {context}
@@ -633,6 +641,8 @@ function offlineStyles(skeleton) {
       blocks.splice(k, 1);
       for (let i = blocks.length - 1; i > 0; i--) if (blocks[i].style === blocks[i - 1].style) { blocks[i - 1].text.push(...blocks[i].text); blocks.splice(i, 1); }
     }
+    // energy rises and falls: a block in the same energy group as the one before moves to its partner in the other group
+    for (let i = 1; i < blocks.length; i++) if (LIVELY.includes(blocks[i].style) === LIVELY.includes(blocks[i - 1].style)) blocks[i].style = ENERGY_PARTNER[blocks[i].style];
     // keep only one <long pause> per part
     let seen = false;
     for (const b of blocks) b.text = b.text.map(t => t.replace(/<long pause>/g, m => (seen ? "" : (seen = true, m)))).map(t => t.replace(/\s{2,}/g, " ").trim());
@@ -703,6 +713,9 @@ function check(skeleton, text) {
   // Naturalness checks (warnings only, the user may edit freely).
   for (const p of parts) {
     const isShort = /^short/i.test(p.name), maxB = isShort ? 3 : 5;
+    const sts = p.blocks.map(b => b.style).filter(st => STYLE_PALETTE.includes(st));
+    if (!isShort && !p.pending && p.blocks.length && new Set(sts).size < 3) warns.push(`[${p.name}] فقط ${new Set(sts).size} style مختلف دارد؛ برای بالا و پایین رفتن انرژی، حداقل ۳ style از فهرست لازم است.`);
+    if (sts.some((st, k) => k && LIVELY.includes(st) === LIVELY.includes(sts[k - 1]))) warns.push(`[${p.name}] دو بلوک پشت سر هم هر دو پرانرژی تر یا هر دو آرام تر هستند؛ انرژی باید یکی در میان بالا و پایین برود.`);
     if (p.blocks.length > maxB) warns.push(`[${p.name}] ${p.blocks.length} بلوک دارد. بیشتر از ${maxB} بلوک باعث می شود لحن مدام عوض شود و صدا غیرطبیعی شود.`);
     const pauses = (p.blocks.map(b => b.text.join(" ")).join(" ").match(/<(short|long) pause>/g) || []).length;
     if (pauses > 2) warns.push(`[${p.name}] ${pauses} تگ مکث دارد. مکث زیاد ریتم را بریده بریده می کند؛ بگذارید علامت گذاری ریتم را بسازد.`);
@@ -755,8 +768,8 @@ function thinkingConfig(model) { return $("thinking").value !== "default" && !th
 async function stylePart(sk, i, n, prevStyle, isShort) {
   const name = sk.split("\n")[0].slice(3).trim();
   const context = isShort
-    ? `\nCONTEXT\nThis is one Short, sent alone. Begin with "${STYLE_PALETTE[0]}" unless its first sentence clearly needs another style.\n`
-    : `\nCONTEXT\nThis is part ${i} of ${n} of one long episode. Each part is sent alone and the parts are played back to back, so the narrator must sound exactly the same in every part. ${prevStyle ? `The previous part ended with the style "${prevStyle}".` : "This is the opening part."} Begin this part with "${STYLE_PALETTE[0]}" unless its first sentences clearly need another style.\n`;
+    ? `\nCONTEXT\nThis is one Short, sent alone. Begin with a livelier style.\n`
+    : `\nCONTEXT\nThis is part ${i} of ${n} of one long episode. Each part is sent alone and the parts are played back to back, so the narrator must sound exactly the same in every part. ${prevStyle ? `The previous part ended with the style "${prevStyle}".` : "This is the opening part."} ${prevStyle ? `Begin this part with a style from the other energy group than "${prevStyle}", so the energy keeps rising and falling across parts.` : "Begin with a livelier style."}\n`;
   const head = `بخش ${fa(i)} از ${fa(n)} (${name})`;
   const ui = { target: "convStatus", label: `${head}: در حال نوشتن style`, stat: {}, limit: LIMIT.text };
   const t = Date.now();
@@ -1133,7 +1146,8 @@ $("btnAudioRetry").onclick = async () => { await ensureFolder(true); makeAudio(l
 // Order: measure speed -> slow down (time-stretch, pitch kept) -> shorten pauses (stretching lengthens them too).
 function maxPauseSec() { const v = Number($("maxPause").value); return v >= 0.3 && v <= 3 ? v : 0.8; }
 function targetWpm() { const v = Number($("targetWpm").value); return v >= 100 && v <= 220 ? v : 165; }
-const MAX_STRETCH = 1.35, MIN_PAUSE = 0.25;               // silences of 0.25 s or more count as pauses, not speech
+const MAX_STRETCH = 1.35, MIN_PAUSE = 0.25, SPEED_BAND = 5;   // 2026-12-02b: target 165 means 160-170; files inside the band are left as they are
+              // silences of 0.25 s or more count as pauses, not speech
 async function postProcess(raw, words) {
   let pcm = readWav(new Uint8Array(await raw.arrayBuffer()));
   if (!pcm) return { blob: raw, info: null };               // unknown format: leave untouched
@@ -1141,7 +1155,7 @@ async function postProcess(raw, words) {
   const speechSec = speechSeconds(pcm.samples, pcm.rate);
   if (words && speechSec > 1) {
     info.wpmBefore = info.wpmAfter = words / speechSec * 60;
-    if ($("fixSpeed").checked && info.wpmBefore > targetWpm() * 1.01) {
+    if ($("fixSpeed").checked && info.wpmBefore > targetWpm() + SPEED_BAND) {
       const want = info.wpmBefore / targetWpm();
       info.stretch = Math.min(want, MAX_STRETCH); info.capped = want > MAX_STRETCH + 0.005;
       pcm = { ...pcm, samples: timeStretch(pcm.samples, pcm.rate, info.stretch) };
