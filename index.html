@@ -209,7 +209,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-02b";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-06a";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -918,11 +918,26 @@ async function latestVersion() {
     return ((await res.text()).match(/const APP_VERSION = "([^"]+)"/) || [])[1] || null;
   } catch { return null; }
 }
+/* 2026-12-06a: the episode name and the folder are remembered from the last job. A Nokia script was saved as
+   "03-crowdstrike-long-N.wav" in folder 03. So when the text is new, the name and folder are confirmed first
+   (after the folder picker, so the picker still gets the click). Shorts of the same episode just press OK. */
+const srcPrint = (t) => (t || "").replace(/\s+/g, " ").trim().slice(0, 200);
+function confirmNameAndFolder() {
+  const fp = srcPrint($("src").value);
+  if (!fp || fp === store.get("jobSrc", "")) return true;            // same text as the last job: nothing to ask
+  const name = ($("episode").value || "").trim(), folder = dirHandle?.name || "";
+  if (!name && !folder) return true;
+  const ok = confirm(`متن تازه است. این دو از کار قبلی مانده اند:\n\nنام قسمت: ${name || "(خالی)"}\nپوشه: ${folder || "(انتخاب نشده)"}\n\nبرای همین متن درست اند؟\nOK = ادامه · Cancel = اول نام یا پوشه را عوض می کنم`);
+  if (!ok) { status("convStatus", "warn", "کار شروع نشد. نام قسمت را عوض کنید و اگر لازم است با «انتخاب پوشه برای ذخیره مستقیم» (بخش ۳) پوشه درست را انتخاب کنید، بعد دوباره «آماده کن» را بزنید."); try { $("episode").focus(); $("episode").select(); } catch {} return false; }
+  store.set("jobSrc", fp);
+  return true;
+}
 $("btnConvert").onclick = async () => {
   if ($("autoAudio").checked && window.showDirectoryPicker && !(await ensureFolder(true))) {   // ask now, while the click still counts
     status("convStatus", "warn", "پوشه ای انتخاب نشد. کار ادامه پیدا می کند؛ فایل ها روی صفحه می مانند و در آخر با «ذخیره همه فایل ها در پوشه» ذخیره می شوند.");
     await sleep(2500);
   }
+  if (!confirmNameAndFolder()) return;
   let justUpdated = false;
   try { justUpdated = sessionStorage.getItem("br-vs:updated") === APP_VERSION; } catch {}
   if (!justUpdated) {
@@ -940,7 +955,7 @@ $("btnConvert").onclick = async () => {
   }
   run(true);
 };
-$("btnOffline").onclick = () => run(false);
+$("btnOffline").onclick = () => { if (confirmNameAndFolder()) run(false); };
 $("btnCheck").onclick = () => renderChecks(check(lastSkeleton && $("out").value.includes("===") ? lastSkeleton : "", $("out").value));
 $("btnCopy").onclick = async () => { try { await navigator.clipboard.writeText($("out").value); status("convStatus", "ok", "کپی شد."); } catch { $("out").select(); status("convStatus", "info", "متن انتخاب شد؛ Ctrl+C بزنید."); } };
 $("btnTxt").onclick = () => download(new Blob([$("out").value], { type: "text/plain" }), (safeName() || "episode") + ".txt");

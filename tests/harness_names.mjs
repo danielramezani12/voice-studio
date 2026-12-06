@@ -36,15 +36,15 @@ const folder = { "short-1.wav": "old", "short-2.wav": "old", "long-1.wav": "old"
 const dir = { name: "03", queryPermission: async () => "granted", requestPermission: async () => "granted",
   async *keys() { for (const k of Object.keys(folder)) yield k; },
   async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { folder[n] = b; }, close: async () => {} }) }; } };
-const mem = {};
+const mem = {}; const asked = []; let answer = true;
 const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: fakeFetch, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
   document: { getElementById: el, createElement: () => mk("t" + Math.random()), body: { appendChild() {} } },
   localStorage: { getItem: (k) => k in mem ? mem[k] : null, setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } },
-  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, confirm: () => true,
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, confirm: (m) => { asked.push(m); return answer; },
   navigator: {}, window: { showDirectoryPicker: async () => dir }, location: { protocol: "file:", pathname: "/" } };
 ctx.window.showDirectoryPicker = async () => dir; ctx.showDirectoryPicker = ctx.window.showDirectoryPicker;
 vm.createContext(ctx);
-vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, setDir: (h) => { dirHandle = h; } };", ctx);
+vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, confirmNameAndFolder, setDir: (h) => { dirHandle = h; } };", ctx);
 const api = ctx.__api; api.setDir(dir);
 const set = (src, ep = "") => { el("src").value = src; el("episode").value = ep; };
 el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5"; el("fullStory").checked = true; el("autoAudio").checked = true;
@@ -76,5 +76,11 @@ ok(api.histList().length === 3 && !api.histList().some(e => e.id === h[1].id), "
 // open an earlier job: its text and script come back
 el("history").onclick({ target: { dataset: { open: String(h[3].id) } } });
 ok(el("src").value === short && /=== short1/.test(el("out").value), "«باز کردن» brings back an earlier job's text and script");
+// 2026-12-06a: a new text with the name and folder of the last job asks first; Cancel stops; the same text never asks again
+asked.length = 0; el("src").value = "Somewhere in the world, a new story begins."; el("episode").value = "crowdstrike-03"; answer = false;
+ok(api.confirmNameAndFolder() === false && asked.length === 1 && /crowdstrike-03/.test(asked[0]) && /03/.test(asked[0]), "new text: name and folder confirmed first; Cancel stops the job");
+answer = true;
+ok(api.confirmNameAndFolder() === true && asked.length === 2, "OK: the job starts");
+ok(api.confirmNameAndFolder() === true && asked.length === 2, "same text again (e.g. «تلاش دوباره»): not asked again");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;
