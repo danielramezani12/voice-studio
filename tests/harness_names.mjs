@@ -21,7 +21,10 @@ function speechPcm(words) {           // ~200 wpm of tone bursts, short silences
   for (let i = Math.round(0.5 * rate); i < n - Math.round(0.8 * rate); i++) x[i] = Math.round(9000 * Math.sin(i * 0.06) * (0.6 + 0.4 * Math.sin(i * 0.0011)));
   return Buffer.from(x.buffer).toString("base64");
 }
+const keysSeen = [];
 const fakeFetch = async (url, opt = {}) => {
+  keysSeen.push(opt.headers?.["x-goog-api-key"]);
+  if (opt.headers?.["x-goog-api-key"] === "FULL") return { ok: false, status: 429, text: async () => '{"error":{"code":429,"message":"Quota exceeded.","status":"RESOURCE_EXHAUSTED"}}' };
   const body = JSON.parse(opt.body), model = (url.match(/models\/([^:?]+):/) || [])[1];
   let obj;
   if (/tts/.test(model)) obj = { candidates: [{ content: { parts: [{ inlineData: { data: speechPcm(ctx.__api.wordsIn(body.contents[0].parts.map(p => p.text).join(" "))) } }] } }] };
@@ -33,7 +36,11 @@ const fakeFetch = async (url, opt = {}) => {
 };
 // a folder that already holds two Shorts and part 1 of an earlier long video
 const folder = { "short-1.wav": "old", "short-2.wav": "old", "long-1.wav": "old" };
-const dir = { name: "03", queryPermission: async () => "granted", requestPermission: async () => "granted",
+const mkDir = (name, files) => ({ name, files, queryPermission: async () => "granted", requestPermission: async () => "granted",
+  async *keys() { for (const k of Object.keys(files)) yield k; },
+  async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { files[n] = b; }, close: async () => {} }) }; } });
+const subs = {};
+const dir = { name: "03", async getDirectoryHandle(n, o) { if (!subs[n] && o?.create) subs[n] = mkDir(n, {}); return subs[n]; }, queryPermission: async () => "granted", requestPermission: async () => "granted",
   async *keys() { for (const k of Object.keys(folder)) yield k; },
   async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { folder[n] = b; }, close: async () => {} }) }; } };
 const mem = {}; const asked = []; let answer = true;
@@ -47,7 +54,7 @@ vm.createContext(ctx);
 vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, confirmNameAndFolder, setDir: (h) => { dirHandle = h; } };", ctx);
 const api = ctx.__api; api.setDir(dir);
 const set = (src, ep = "") => { el("src").value = src; el("episode").value = ep; };
-el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5"; el("fullStory").checked = true; el("autoAudio").checked = true;
+el("subFolder").checked = false; el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5"; el("fullStory").checked = true; el("autoAudio").checked = true;
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
 el("fixSpeed").checked = true; el("targetWpm").value = "150"; el("trimPauses").checked = true; el("maxPause").value = "0.8"; el("cleanEdges").checked = true;
 const short = "Everyone saw the price go up. Nobody saw the plan behind it. By spring, the stores were half empty, and the people who stayed home never came back.";
@@ -76,6 +83,19 @@ ok(api.histList().length === 3 && !api.histList().some(e => e.id === h[1].id), "
 // open an earlier job: its text and script come back
 el("history").onclick({ target: { dataset: { open: String(h[3].id) } } });
 ok(el("src").value === short && /=== short1/.test(el("out").value), "«باز کردن» brings back an earlier job's text and script");
+// 2026-12-06b: one subfolder per episode inside the chosen main folder
+el("subFolder").checked = true;
+set("Somewhere in the world, a phone rings. It is two thousand seven, and nobody wants to say the sentence.", "04-nokia"); await api.run(true);
+ok(subs["04-nokia"] && Object.keys(subs["04-nokia"].files).join() === "04-nokia-short-1.wav" && !Object.keys(folder).some(k => /nokia/.test(k)), `subfolder «03 / 04-nokia» created; the file went there, not into the main folder (${Object.keys(subs["04-nokia"]?.files || {}).join()})`);
+ok(api.histList()[0].folder === "03 / 04-nokia", "history shows main folder / subfolder");
+// 2026-12-06b: two keys; a 429 on the first moves to the second at once, and later requests stay on it
+keysSeen.length = 0; el("key").value = "FULL"; el("key2").value = "SECOND";
+set("Another short story about a company that waited too long. The reports said everything was fine.", "04-nokia"); await api.run(true);
+ok(keysSeen[0] === "FULL" && keysSeen[1] === "SECOND" && keysSeen.slice(1).every(k => k === "SECOND") && Object.keys(subs["04-nokia"].files).length === 2, `429 on key 1 -> key 2 at once, the job finished (keys: ${[...new Set(keysSeen)].join(" -> ")}, ${keysSeen.length} requests)`);
+keysSeen.length = 0; el("key2").value = "";
+set("A third short, with only the full key left. It cannot finish.", "04-nokia"); await api.run(true);
+ok(keysSeen.length >= 5 && keysSeen.every(k => k === "FULL"), `one key only: 429 is retried on the same key as before (${keysSeen.length} requests)`);
+el("key").value = "FAKE"; el("subFolder").checked = false;
 // 2026-12-06a: a new text with the name and folder of the last job asks first; Cancel stops; the same text never asks again
 asked.length = 0; el("src").value = "Somewhere in the world, a new story begins."; el("episode").value = "crowdstrike-03"; answer = false;
 ok(api.confirmNameAndFolder() === false && asked.length === 1 && /crowdstrike-03/.test(asked[0]) && /03/.test(asked[0]), "new text: name and folder confirmed first; Cancel stops the job");

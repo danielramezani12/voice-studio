@@ -106,10 +106,15 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
       <label for="key">کلید API (فقط در همین مرورگر ذخیره می شود، هیچ جا فرستاده نمی شود جز گوگل)
         <input type="password" id="key" autocomplete="off" placeholder="paste your Google AI Studio API key">
       </label>
+    </div>
+    <div class="row">
+      <label for="key2">کلید دوم (اختیاری؛ وقتی سقف کلید اول پر شود (429)، خودکار همین استفاده می شود)
+        <input type="password" id="key2" autocomplete="off" placeholder="optional second Google AI Studio API key">
+      </label>
       <button id="btnKeyTest">تست کلید</button>
       <button id="btnKeyClear">پاک کردن کلید</button>
     </div>
-    <p class="hint">کلید را در <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" style="color:var(--cyan)">aistudio.google.com ← Get API key</a> بسازید. همین یک کلید هم برای آماده کردن اسکریپت و هم برای ساخت صدا استفاده می شود. روی هر دستگاه یک بار وارد کنید. VPN باید روشن باشد.</p>
+    <p class="hint">کلید را در <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" style="color:var(--cyan)">aistudio.google.com ← Get API key</a> بسازید. همین کلید هم برای آماده کردن اسکریپت و هم برای ساخت صدا استفاده می شود. اگر کلید دوم (بهتر است از یک حساب Google دیگر باشد) وارد کنید، هر بار سقف کلید فعلی پر شود، برنامه بدون انتظار روی کلید دیگر می رود. روی هر دستگاه یک بار وارد کنید. VPN باید روشن باشد.</p>
     <p class="status" id="keyStatus" hidden></p>
   </section>
 
@@ -163,6 +168,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
       <button id="btnFolder">انتخاب پوشه برای ذخیره مستقیم</button>
       <span class="hint" id="folderName"></span>
     </div>
+    <label class="check" for="subFolder"><input type="checkbox" id="subFolder" checked> برای هر قسمت زیرپوشه جدا با «نام قسمت» ساخته شود (پوشه اصلی را یک بار انتخاب کنید، مثلا پوشه Blast Radius در Google Drive)</label>
     <div class="row">
       <label class="check" for="trimPauses"><input type="checkbox" id="trimPauses" checked> مکث های طولانی کوتاه شوند</label>
       <label for="maxPause" style="flex:0 1 200px">حداکثر طول مکث (ثانیه)
@@ -209,7 +215,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-06a";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-06b";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -231,6 +237,14 @@ const store = {
 };
 for (const id of ["ttsModel", "textModel"]) { $(id).value = store.get(id, DEFAULTS[id]); $(id).onchange = () => { store.set(id, $(id).value.trim() || DEFAULTS[id]); showModels(); }; }
 $("key").value = store.get("key", "");
+$("key2").value = store.get("key2", "");
+function saveKey2() { const k = $("key2").value.trim(); store.set("key2", k); status("keyStatus", "ok", k ? `کلید دوم ذخیره شد (…${k.slice(-4)}). اگر سقف کلید اول پر شود، خودکار از این استفاده می شود.` : "کلید دوم پاک شد."); }
+$("key2").addEventListener("input", saveKey2);
+$("key2").addEventListener("change", saveKey2);
+// Keys in use: the first, then the second when given. keyIdx = the key requests go out with now; a 429
+// (quota full) moves it to the other key at once, for every job (styles and audio share it).
+let keyIdx = 0;
+const apiKeys = () => [$("key").value.trim(), $("key2").value.trim()].filter(Boolean);
 function saveKey() {
   const k = $("key").value.trim();
   store.set("key", k);
@@ -240,11 +254,19 @@ function saveKey() {
 }
 $("key").addEventListener("input", saveKey);
 $("key").addEventListener("change", saveKey);
-$("btnKeyClear").onclick = () => { $("key").value = ""; store.set("key", ""); status("keyStatus", "info", "کلید از این مرورگر پاک شد."); };
+$("btnKeyClear").onclick = () => { $("key").value = ""; $("key2").value = ""; store.set("key", ""); store.set("key2", ""); keyIdx = 0; status("keyStatus", "info", "هر دو کلید از این مرورگر پاک شدند."); };
 $("btnKeyTest").onclick = async () => {
-  const k = $("key").value.trim();
-  if (!k) return status("keyStatus", "err", "اول کلید را وارد کنید.");
+  const ks = [$("key").value.trim(), $("key2").value.trim()];
+  if (!ks[0] && !ks[1]) return status("keyStatus", "err", "اول کلید را وارد کنید.");
   status("keyStatus", "info", "در حال تست کلید ...");
+  const out = [];
+  for (let i = 0; i < 2; i++) if (ks[i]) { await testKey(ks[i]); out.push({ label: i ? "کلید دوم" : "کلید اول", kind: lastTest.kind, msg: lastTest.msg }); }
+  const kind = out.some(o => o.kind === "err") ? "err" : out.some(o => o.kind === "warn") ? "warn" : "ok";
+  status("keyStatus", kind, out.length > 1 ? out.map(o => `${o.label}: ${o.msg}`).join("\n") : out[0].msg);
+};
+const lastTest = { kind: "", msg: "" };
+function testStatus(kind, msg) { lastTest.kind = kind; lastTest.msg = msg; }
+async function testKey(k) {
   try {
     const res = await fetch(API.replace(/\/models\/$/, "/models?pageSize=200"), { headers: { "x-goog-api-key": k } });
     const body = await res.text();
@@ -252,25 +274,27 @@ $("btnKeyTest").onclick = async () => {
       const names = (JSON.parse(body).models || []).map(m => (m.name || "").replace(/^models\//, ""));
       const tts = $("ttsModel").value.trim(), txt = $("textModel").value.trim();
       const miss = [tts, txt].filter(m => names.length && !names.includes(m));
-      status("keyStatus", miss.length ? "warn" : "ok", "کلید درست است و اتصال به گوگل برقرار است." + (miss.length ? `\nولی این مدل ها در فهرست این کلید پیدا نشدند: ${miss.join("، ")}. اگر هنگام کار خطای 404 آمد، نام مدل را در «تنظیمات مدل» عوض کنید.` : ""));
+      testStatus(miss.length ? "warn" : "ok", "کلید درست است و اتصال به گوگل برقرار است." + (miss.length ? `\nولی این مدل ها در فهرست این کلید پیدا نشدند: ${miss.join("، ")}. اگر هنگام کار خطای 404 آمد، نام مدل را در «تنظیمات مدل» عوض کنید.` : ""));
     } else if (/location is not supported/i.test(body)) {
-      status("keyStatus", "err", "گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره تست کنید.");
+      testStatus("err", "گوگل درخواست را به خاطر موقعیت مکانی رد کرد. VPN را روشن کنید و دوباره تست کنید.");
     } else if (res.status === 400 || res.status === 401 || res.status === 403) {
-      status("keyStatus", "err", `کلید پذیرفته نشد (${res.status}). کلید را دوباره از Google AI Studio کپی کنید.`);
+      testStatus("err", `کلید پذیرفته نشد (${res.status}). کلید را دوباره از Google AI Studio کپی کنید.`);
     } else {
-      status("keyStatus", "err", `پاسخ غیرمنتظره از گوگل (${res.status}). کمی بعد دوباره تست کنید.`);
+      testStatus("err", `پاسخ غیرمنتظره از گوگل (${res.status}). کمی بعد دوباره تست کنید.`);
     }
   } catch (e) {
-    status("keyStatus", "err", "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران درخواست های Google API فقط با VPN کار می کنند.");
+    testStatus("err", "اتصال به گوگل برقرار نشد. VPN روشن است؟ از ایران درخواست های Google API فقط با VPN کار می کنند.");
   }
 };
-if (store.get("key", "")) status("keyStatus", "ok", `کلید ذخیره شده در این مرورگر آماده است (…${store.get("key", "").slice(-4)}).`);
+if (store.get("key", "")) status("keyStatus", "ok", `کلید ذخیره شده در این مرورگر آماده است (…${store.get("key", "").slice(-4)})` + (store.get("key2", "") ? ` + کلید دوم (…${store.get("key2", "").slice(-4)}).` : "."));
 $("src").value = store.get("src", "");
 $("src").oninput = () => store.set("src", $("src").value);
 $("out").value = store.get("out", "");          // old palette styles are upgraded at start (below), once the palette is defined
 $("out").oninput = () => store.set("out", $("out").value);
 $("episode").value = store.get("episode", "");
-$("episode").oninput = () => store.set("episode", $("episode").value);
+$("episode").oninput = () => { store.set("episode", $("episode").value); if (typeof showFolder === "function") showFolder(); };
+$("subFolder").checked = store.get("subFolder", true);
+$("subFolder").onchange = () => { store.set("subFolder", $("subFolder").checked); showFolder(); };
 $("trimPauses").checked = store.get("trimPauses", true);
 $("maxPause").value = store.get("maxPause", 0.8);
 $("fixSpeed").checked = store.get("fixSpeed", true);
@@ -530,7 +554,8 @@ const WAITS = [5, 15, 30, 60];             // seconds between attempts; 5 attemp
 const LIMIT = { text: 150, tts: 240 };     // a request without an answer after this long is cancelled and tried again
 const thinkingRejected = new Set();        // models that refused thinkingConfig (400): sent without it from then on
 async function gemini(model, body, ui = {}) {
-  const key = $("key").value.trim();
+  const keys = apiKeys();
+  let key = keys[keyIdx % Math.max(1, keys.length)] || "", swapped = 0;
   if (!key) throw fatal("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
   let last = "", lastCode = "";
   const tries = WAITS.length + 1, stat = ui.stat || {}, limit = ui.limit || LIMIT.text;
@@ -545,7 +570,8 @@ async function gemini(model, body, ui = {}) {
     let res, text;
     const sent = Date.now();
     stat.tries++;
-    show(() => `تلاش ${fa(attempt)} از ${fa(tries)}${lastCode ? ` (تلاش قبلی: ${lastCode})` : ""} · در انتظار پاسخ Gemini: ${fa(fmt((Date.now() - sent) / 1000))}`);
+    key = keys[keyIdx % keys.length];
+    show(() => `${keys.length > 1 ? `کلید ${fa(keyIdx % keys.length + 1)} · ` : ""}تلاش ${fa(attempt)} از ${fa(tries)}${lastCode ? ` (تلاش قبلی: ${lastCode})` : ""} · در انتظار پاسخ Gemini: ${fa(fmt((Date.now() - sent) / 1000))}`);
     const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctl ? setTimeout(() => ctl.abort(), limit * 1000) : 0;
     try {
@@ -576,9 +602,19 @@ async function gemini(model, body, ui = {}) {
       403: "دسترسی رد شد (403). کلید را بررسی کنید و مطمئن شوید VPN روشن است.",
       404: "مدل پیدا نشد (404). نام مدل احتمالا عوض شده؛ نام درست را از Google AI Studio بردارید و در «تنظیمات مدل» بگذارید.",
     };
+    if (hints[res.status] && keys.length > 1 && res.status !== 400 && res.status !== 404) {
+      const msg = `${keys.length > 1 ? (keyIdx % keys.length ? "کلید دوم: " : "کلید اول: ") : ""}${hints[res.status]}`;
+      throw fatal(msg + "\nپاسخ سرور: " + keys.reduce((d, k) => d.replace(k, "***"), detail).slice(0, 200));
+    }
     if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); throw res.status === 400 ? new UserError(msg) : fatal(msg); }
     last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
     lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : res.status === 429 ? "، سقف استفاده" : "");
+    if (res.status === 429 && keys.length > 1) {
+      // quota of this key is full: move to the other key; the first switch in a request goes out at once
+      keyIdx = (keyIdx + 1) % keys.length;
+      lastCode += ` · رفت روی کلید ${fa(keyIdx + 1)}`;
+      if (swapped++ < keys.length - 1) { attempt--; continue; }
+    }
     if (attempt < tries) await pause(attempt);
   }
   const err = new UserError(`${last}\nGemini بعد از ${fa(tries)} تلاش جواب نداد و کار متوقف شد. «تلاش دوباره» را بزنید یا چند دقیقه بعد امتحان کنید.`);
@@ -925,7 +961,14 @@ const srcPrint = (t) => (t || "").replace(/\s+/g, " ").trim().slice(0, 200);
 function confirmNameAndFolder() {
   const fp = srcPrint($("src").value);
   if (!fp || fp === store.get("jobSrc", "")) return true;            // same text as the last job: nothing to ask
-  const name = ($("episode").value || "").trim(), folder = dirHandle?.name || "";
+  if (dirHandle && $("subFolder").checked && !safeName()) {          // one folder per episode needs a name
+    const n = (prompt("نام قسمت را بنویسید (زیرپوشه و اول نام فایل ها همین می شود)، مثلا 04-nokia:", "") || "").trim();
+    if (!n) { status("convStatus", "warn", "کار شروع نشد: برای زیرپوشه جدا، «نام قسمت» لازم است."); try { $("episode").focus(); } catch {} return false; }
+    $("episode").value = n; store.set("episode", n); showFolder();
+    store.set("jobSrc", fp);
+    return true;
+  }
+  const name = ($("episode").value || "").trim(), folder = folderLabel();
   if (!name && !folder) return true;
   const ok = confirm(`متن تازه است. این دو از کار قبلی مانده اند:\n\nنام قسمت: ${name || "(خالی)"}\nپوشه: ${folder || "(انتخاب نشده)"}\n\nبرای همین متن درست اند؟\nOK = ادامه · Cancel = اول نام یا پوشه را عوض می کنم`);
   if (!ok) { status("convStatus", "warn", "کار شروع نشد. نام قسمت را عوض کنید و اگر لازم است با «انتخاب پوشه برای ذخیره مستقیم» (بخش ۳) پوشه درست را انتخاب کنید، بعد دوباره «آماده کن» را بزنید."); try { $("episode").focus(); $("episode").select(); } catch {} return false; }
@@ -971,9 +1014,23 @@ const idb = {
   async get(k) { try { const d = await this.open(); return await new Promise(res => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); } catch { return undefined; } },
   async set(k, v) { try { const d = await this.open(); d.transaction("kv", "readwrite").objectStore("kv").put(v, k); } catch {} },
 };
+/* 2026-12-06b: one folder per episode. The chosen folder is the main folder; with «زیرپوشه جدا» (default on)
+   every file goes into a subfolder named after the episode ("Blast Radius/04-nokia"), created when needed,
+   so episodes never mix. Without an episode name the files go into the main folder itself. */
+const subOn = () => !!$("subFolder").checked && !!safeName();
+const folderLabel = () => dirHandle ? dirHandle.name + (subOn() ? " / " + safeName() : "") : "";
+let outCache = { root: null, name: "", h: null };
+async function outDir() {
+  if (!dirHandle || !subOn()) return dirHandle;
+  const name = safeName();
+  if (outCache.root === dirHandle && outCache.name === name) return outCache.h;
+  const h = await dirHandle.getDirectoryHandle(name, { create: true });
+  outCache = { root: dirHandle, name, h };
+  return h;
+}
 function showFolder(note) {
-  $("folderName").textContent = dirHandle ? `پوشه: ${dirHandle.name}${note || ""}` : "";
-  if (window.showDirectoryPicker) $("folderHint").textContent = dirHandle ? `ذخیره در پوشه «${dirHandle.name}»` : "پوشه ذخیره انتخاب نشده؛ با زدن «آماده کن» پنجره انتخاب پوشه باز می شود.";
+  $("folderName").textContent = dirHandle ? `پوشه: ${folderLabel()}${note || ""}` : "";
+  if (window.showDirectoryPicker) $("folderHint").textContent = dirHandle ? `ذخیره در پوشه «${folderLabel()}»` : "پوشه ذخیره انتخاب نشده؛ با زدن «آماده کن» پنجره انتخاب پوشه باز می شود.";
 }
 // Save every file on the page into the folder (asks for the folder if needed). For files made while no
 // folder was chosen, or after a permission was refused.
@@ -981,8 +1038,8 @@ async function saveAll() {
   if (!(await ensureFolder(true))) return status("audioStatus", "warn", "پوشه ای انتخاب نشد؛ فایل ها ذخیره نشدند.");
   const names = Object.keys(audio).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   let n = 0;
-  for (const k of names) { try { const fh = await dirHandle.getFileHandle(await assignName(k), { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
-  status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${dirHandle.name}» ذخیره شد: ${names.map(fileOf).join("، ")}`); histFiles();
+  for (const k of names) { try { const fh = await (await outDir()).getFileHandle(await assignName(k), { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
+  status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${folderLabel()}» ذخیره شد: ${names.map(fileOf).join("، ")}`); histFiles();
 }
 async function folderReady() { try { return !!dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) === "granted"; } catch { return false; } }
 // interactive = called right after a click: may ask for permission or open the folder picker.
@@ -1139,13 +1196,13 @@ async function makeAudio(only, overwrite, feed) {
       renderPartRows(r.parts); renderSummary(r.parts);
     }
   } finally { job.end = Date.now(); lock(-1); $("bar").style.width = "0"; r = check("", $("out").value); renderPartRows(r.parts); renderSummary(r.parts); renderChecks(r); }
-  const saved = toFolder ? ` فایل ها با نام نهایی در پوشه «${dirHandle.name}» ذخیره شدند.` : (window.showDirectoryPicker ? " پوشه ای انتخاب نشده بود؛ «ذخیره همه فایل ها در پوشه» را بزنید." : " برای ذخیره، دکمه Save هر بخش را بزنید.");
+  const saved = toFolder ? ` فایل ها با نام نهایی در پوشه «${folderLabel()}» ذخیره شدند.` : (window.showDirectoryPicker ? " پوشه ای انتخاب نشده بود؛ «ذخیره همه فایل ها در پوشه» را بزنید." : " برای ذخیره، دکمه Save هر بخش را بزنید.");
   const pending = r.pending.length && !only ? `\nبخش های ${r.pending.join("، ")} style ندارند و ساخته نشدند (در بخش ۱ «تلاش دوباره»).` : "";
   if (stopped) status("audioStatus", "err", `${stopped}\nکار متوقف شد. ${fa(made)} فایل ساخته شد.`);
   else status("audioStatus", failed.length ? "warn" : "ok", `تمام شد (صدا ${fa(fmt((Date.now() - t0) / 1000))} · کل کار ${fa(fmt((job.end - job.t0) / 1000))}): ${fa(made)} از ${fa(k)} فایل ساخته شد.${saved}` + (failed.length ? `\nناموفق: ${failed.join("، ")}. «تلاش دوباره» فقط همین ها را می سازد.` : "") + pending + "\nخلاصه پایین را ببینید و گوش کنید: تگی بلند خوانده نشده باشد، صدا همه جا یکی باشد، اسم ها درست تلفظ شده باشند.");
   if (!job.hid) histStart(r.parts.every(p => /^short/i.test(p.name)) ? "shorts" : "long", r.parts.map(p => p.name));
   const made2 = Object.keys(audio).length, all = r.parts.length;
-  histUpdate({ out: $("out").value, sec: Math.round((job.end - job.t0) / 1000), folder: toFolder ? dirHandle.name : "", files: toFolder ? [...new Set(Object.values(fileNames))] : [],
+  histUpdate({ out: $("out").value, sec: Math.round((job.end - job.t0) / 1000), folder: toFolder ? folderLabel() : "", files: toFolder ? [...new Set(Object.values(fileNames))] : [],
     state: stopped ? "متوقف شد: " + stopped.split("\n")[0].slice(0, 120) : `صدا: ${fa(made2)} از ${fa(all)} فایل ساخته شد` + (toFolder ? "" : " (در پوشه ذخیره نشد)") + (failed.length ? ` · ناموفق: ${failed.map(fileOf).join("، ")}` : "") });
   lastAudioFailed = failed;
   $("btnAudioRetry").hidden = !failed.length;
@@ -1313,7 +1370,7 @@ async function reprocessAll() {
     if (toFolder) await saveFile(await assignName(n), blob, false);
   }
   const parts = check("", $("out").value).parts; renderPartRows(parts); renderSummary(parts);
-  status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (toFolder ? ` فایل های پوشه «${dirHandle.name}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
+  status("audioStatus", "ok", `${names.length} فایل با تنظیم جدید دوباره پردازش شد.` + (toFolder ? ` فایل های پوشه «${folderLabel()}» جایگزین شدند.` : " برای ذخیره، Save را دوباره بزنید."));
 }
 $("trimPauses").onchange = reprocessAll;
 $("maxPause").onchange = reprocessAll;
@@ -1345,7 +1402,7 @@ async function wavSeconds(blob) {
 async function sha256(blob) { const d = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()); return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join(""); }
 async function saveFile(name, blob, interactive) {
   if (dirHandle) {
-    try { const fh = await dirHandle.getFileHandle(name, { create: true }); const ws = await fh.createWritable(); await ws.write(blob); await ws.close(); if (interactive) status("audioStatus", "ok", `${name} در پوشه «${dirHandle.name}» ذخیره شد.`); return; }
+    try { const fh = await (await outDir()).getFileHandle(name, { create: true }); const ws = await fh.createWritable(); await ws.write(blob); await ws.close(); if (interactive) status("audioStatus", "ok", `${name} در پوشه «${folderLabel()}» ذخیره شد.`); return; }
     catch (e) { status("audioStatus", "warn", "ذخیره در پوشه نشد، دانلود می شود: " + e.message); }
   }
   download(blob, name);
@@ -1364,7 +1421,7 @@ const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function assignName(name) {
   if (fileNames[name]) return fileNames[name];
   const pre = namePrefix();
-  const inFolder = async () => { const ks = []; if (await folderReady()) { try { for await (const k of dirHandle.keys()) ks.push(k); } catch {} } return ks; };
+  const inFolder = async () => { const ks = []; if (await folderReady()) { try { for await (const k of (await outDir()).keys()) ks.push(k); } catch {} } return ks; };
   if (!/^short/i.test(name)) {
     // a long video: long-1, long-2 ...; if the folder already holds another long video's files, long2-1, long2-2 ...
     if (!longBase) {
@@ -1377,7 +1434,7 @@ async function assignName(name) {
   let max = store.get(key, 0);
   if (await folderReady()) {
     max = 0;
-    try { for await (const k of dirHandle.keys()) { const m = k.match(re); if (m) max = Math.max(max, Number(m[1])); } } catch { max = store.get(key, 0); }
+    try { for await (const k of (await outDir()).keys()) { const m = k.match(re); if (m) max = Math.max(max, Number(m[1])); } } catch { max = store.get(key, 0); }
   }
   for (const n of Object.values(fileNames)) { const m = n.match(re); if (m) max = Math.max(max, Number(m[1])); }
   store.set(key, max + 1);
@@ -1409,7 +1466,7 @@ function histUpdate(fields) {
   if (!e) return;
   Object.assign(e, fields); histWrite(list); renderHistory();
 }
-function histFiles() { histUpdate({ files: [...new Set(Object.values(fileNames))], folder: dirHandle ? dirHandle.name : "" }); }
+function histFiles() { histUpdate({ files: [...new Set(Object.values(fileNames))], folder: folderLabel() }); }
 function faDate(iso) { try { return new Date(iso).toLocaleString("fa-IR", { dateStyle: "medium", timeStyle: "short" }); } catch { return iso; } }
 function renderHistory() {
   const list = histList(), box = $("history");
