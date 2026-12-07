@@ -138,6 +138,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     </div>
     <label class="check" for="fullStory"><input type="checkbox" id="fullStory" checked> به آخر هر Short جمله <span class="ltr">"The full story is on the channel."</span> اضافه شود (اگر نداشته باشد)</label>
     <label class="check" for="autoAudio"><input type="checkbox" id="autoAudio" checked> بعد از آماده شدن styleها، صدای همه بخش ها هم خودکار ساخته و در پوشه ذخیره شود (کل کار با یک دکمه)</label>
+      <label class="check" for="alwaysAudio"><input type="checkbox" id="alwaysAudio" checked> صدا در هر حال ساخته شود: اگر Gemini style نداد، style بدون اینترنت؛ اگر سقف مدل صدا پر بود، مدل صدای دیگر (همان Enceladus)؛ اگر همه پر بودند، صبر تا باز شدن سقف و ادامه خودکار</label>
     <div class="row">
       <button class="primary" id="btnConvert">آماده کن (استایل و تکست)</button>
       <button id="btnOffline">بدون اینترنت آماده کن</button>
@@ -215,7 +216,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07b";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07c";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -305,6 +306,8 @@ $("autoAudio").checked = store.get("autoAudio", true);
 $("thinking").value = store.get("thinking", "low");
 $("thinking").onchange = () => store.set("thinking", $("thinking").value);
 $("autoAudio").onchange = () => store.set("autoAudio", $("autoAudio").checked);
+$("alwaysAudio").checked = store.get("alwaysAudio", true);
+$("alwaysAudio").onchange = () => store.set("alwaysAudio", $("alwaysAudio").checked);
 function showModels() { $("modelLine").textContent = `${$("ttsModel").value} · ${$("textModel").value}`; }
 showModels();
 
@@ -629,7 +632,7 @@ async function gemini(model, body, ui = {}) {
       const msg = `${keys.length > 1 ? (keyIdx % keys.length ? "کلید دوم: " : "کلید اول: ") : ""}${hints[res.status]}`;
       throw fatal(msg + "\nپاسخ سرور: " + keys.reduce((d, k) => d.replace(k, "***"), detail).slice(0, 200));
     }
-    if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); throw res.status === 400 ? new UserError(msg) : fatal(msg); }
+    if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); const e = res.status === 400 ? new UserError(msg) : fatal(msg); e.status = res.status; throw e; }
     const q = res.status === 429 ? quotaInfo(text) : null;
     last = q ? `${quotaLabel(q)} پر شد (429).` : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
     lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : q ? "، " + quotaLabel(q) : "");
@@ -732,6 +735,7 @@ function parseTts(text) {
   const parts = []; let cur = null, blk = null; const errs = [];
   text.split("\n").forEach((raw, i) => {
     const line = raw.trim();
+    if (cur && /^\/\/\s*OFFLINE STYLE/i.test(line)) { cur.offline = line.replace(/^\/\/\s*OFFLINE STYLE:?\s*/i, "") || "offline"; return; }
     if (cur && /^\/\/\s*NOT READY/i.test(line)) { cur.pending = line.replace(/^\/\/\s*NOT READY:?\s*/i, "") || "not ready"; return; }
     if (!line || line.startsWith("//")) return;
     if (line.startsWith("===")) { cur = { name: line.slice(3).trim(), blocks: [] }; parts.push(cur); blk = null; return; }
@@ -869,22 +873,33 @@ async function stylePart(sk, i, n, prevStyle, isShort) {
 // feed (optional): each part is handed to the audio job as soon as its styles are ready, so audio is made
 // while the next parts are still being styled (the two steps overlap instead of running one after the other).
 async function styleParts(names, todo, chunks, kind, skMap, feed) {
-  const failed = []; let netFails = 0;
+  const failed = []; let netFails = 0, quotaOut = "";
+  // 2026-12-07c: the audio is always made. A part Gemini cannot style (quota full, busy, rules broken twice) gets the
+  // offline styles, marked "// OFFLINE STYLE" (summary shows it). Once the daily quota of every key is full, the rest go offline at once.
+  const offline = (sk, why) => { const c = splitParts(offlineStyles(sk)).values().next().value || sk; const [h, ...r] = c.split("\n"); return `${h}\n// OFFLINE STYLE: ${why.replace(/\s+/g, " ").slice(0, 120)}\n${r.join("\n")}`; };
+  const fallback = $("alwaysAudio").checked;
   for (const [k, name] of todo.entries()) {
     const sk = skMap?.get(name) || chunks.get(name).replace(NOT_READY, "").replace(/^#\s*style:.*\n?/gim, "");
     let ok = false;
     if (netFails >= 2) { chunks.set(name, pendingChunk(sk, "اتصال به گوگل قطع بود")); failed.push(name); }
+    else if (quotaOut) { chunks.set(name, offline(sk, quotaOut)); ok = true; }
     else {
       const prevName = names[names.indexOf(name) - 1];
       const prev = prevName && !/NOT READY/i.test(chunks.get(prevName)) ? lastStyle(chunks.get(prevName)) : "";
       $("convBar").style.width = (k / todo.length * 100) + "%";
       try {
         const r = await stylePart(sk, names.indexOf(name) + 1, names.length, prev, kind === "shorts");
-        if (r.ok) { chunks.set(name, r.out); netFails = 0; ok = true; } else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
+        if (r.ok) { chunks.set(name, r.out); netFails = 0; ok = true; }
+        else if (fallback) { chunks.set(name, offline(sk, r.why)); netFails = 0; ok = true; }
+        else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
       } catch (e) {
+        if (e.daily && fallback) { quotaOut = "سقف روزانه مدل متنی در همه کلیدها پر بود"; chunks.set(name, offline(sk, quotaOut)); ok = true; }
+        else {
         if (e.fatal || !(e instanceof UserError)) throw e;
         netFails = e.network ? netFails + 1 : 0;
-        chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name);
+        if (fallback && !e.network) { chunks.set(name, offline(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); ok = true; }
+        else { chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name); }
+        }
       }
     }
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
@@ -897,6 +912,8 @@ function styleSummary(names, failed, t0, label) {
   const ok = names.length - failed.length;
   const parts = check("", $("out").value).parts;
   const why = failed.map(n => `• ${n}: ${parts.find(p => p.name === n)?.pending || ""}`).join("\n");
+  const off = parts.filter(p => names.includes(p.name) && p.offline);
+  if (off.length) return `${label}: ${fa(ok - off.length)} از ${fa(names.length)} بخش با Gemini و ${fa(off.length)} بخش با style بدون اینترنت آماده شد (${fa(fmt((Date.now() - t0) / 1000))}); صدای همه ساخته می شود.\n` + off.map(p => `• ${p.name}: ${p.offline}`).join("\n") + (failed.length ? `\nآماده نشد:\n${why}` : "");
   return `${label}: ${fa(ok)} از ${fa(names.length)} بخش با Gemini آماده شد (${fa(fmt((Date.now() - t0) / 1000))}).` + (failed.length ? `\nآماده نشد (صدایشان ساخته نمی شود تا «تلاش دوباره» را بزنید):\n${why}` : "");
 }
 // Jobs (styles, audio) can run at the same time; the buttons stay disabled until the last one ends.
@@ -1148,6 +1165,8 @@ function partReport(p, a) {
   if (i.capped) { up("warn"); msgs.push(`سرعت به سقف کند کردن رسید (×${fa(MAX_STRETCH)})`); }
   if (a.odd) { up("warn"); msgs.push("سرعت خام غیرعادی بود؛ احتمالا متن ناقص یا تکراری خوانده شده. گوش کنید"); }
   if (a.regenerated) msgs.push("یک بار خودکار دوباره ساخته شد");
+  if (p.offline) { up("warn"); msgs.push("style بدون اینترنت (Gemini style نداد: " + p.offline + ")"); }
+  if (a.model && a.model !== $("ttsModel").value.trim()) { up("warn"); msgs.push(`با مدل پشتیبان ${a.model} ساخته شد (سقف مدل اصلی پر بود). گوش کنید صدا با بقیه یکی باشد`); }
   const exp = partWords(p) / wpmEst(p.name) * 60;
   if (Math.abs(a.seconds - exp) / exp > 0.25) { up("warn"); msgs.push(`${fa(Math.round((a.seconds - exp) / exp * 100))}٪ اختلاف با مدت تخمینی`); }
   return { lvl, msgs };
@@ -1200,17 +1219,66 @@ async function makeOnePart(p, head) {
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       ui.label = `${head}: در حال ساخت صدا` + (attempt > 1 ? " (بار دوم: صدای قبلی سرعت غیرعادی داشت)" : "");
-      const raw = toWav(await gemini($("ttsModel").value.trim(), body, ui));
+      const got = await ttsCall(body, ui);
+      const raw = toWav(got.r);
       status("audioStatus", "info", `${head}: تنظیم سرعت، مکث ها و شروع و پایان ...`);
       const { blob, info } = await postProcess(raw, words);
       const w = info?.wpmBefore || 0;
-      res = { raw, words, blob, info, odd: !!w && (w < 120 || w > 300), regenerated: attempt > 1 };
+      res = { raw, words, blob, info, odd: !!w && (w < 120 || w > 300), regenerated: attempt > 1, model: got.model };
       if (!res.odd) break;
     }
   } finally { (timing[p.name] ||= {}).audio = { sec: (Date.now() - t) / 1000, tries: ui.stat.tries, wait: ui.stat.wait }; }
   res.hash = await sha256(res.raw);
   res.seconds = await wavSeconds(res.blob);
   return res;
+}
+/* 2026-12-07c: audio no matter what. The main TTS model first; when its daily quota is full on every key, the other
+   TTS models of this account (same voice, Enceladus; each model has its own quota); when all are full, wait for the
+   quota reset (midnight in California) with a countdown and go on by itself. Busy servers keep the usual 5 attempts. */
+let ttsAlts = null;
+async function altTtsModels(main) {
+  if (ttsAlts) return ttsAlts.filter(m => m !== main);
+  ttsAlts = [];
+  for (const k of apiKeys()) {
+    try {
+      const res = await fetch(API.replace(/\/models\/$/, "/models?pageSize=200"), { headers: { "x-goog-api-key": k } });
+      if (!res.ok) continue;
+      const list = (JSON.parse(await res.text()).models || []).filter(m => /tts/i.test(m.name || "") && (m.supportedGenerationMethods || ["generateContent"]).includes("generateContent")).map(m => m.name.replace(/^models\//, ""));
+      ttsAlts = list.sort((a, b) => (/flash/i.test(b) - /flash/i.test(a)) || b.localeCompare(a));   // flash first, newest name first
+      break;
+    } catch {}
+  }
+  return ttsAlts.filter(m => m !== main);
+}
+async function ttsCall(body, ui) {
+  const main = $("ttsModel").value.trim();
+  for (let round = 0; ; round++) {
+    const models = [main];   // the backup models are looked up only once the main one is full
+    let lastDaily = null;
+    for (let i = 0; i < models.length; i++) {
+      const m = models[i], addAlts = async () => { if (i === 0 && $("alwaysAudio").checked) models.push(...(await altTtsModels(main))); };
+      if (apiKeys().every(k => isDayFull(k, m))) { await addAlts(); continue; }
+      try { return { r: await gemini(m, JSON.parse(JSON.stringify(body)), ui), model: m }; }
+      catch (e) {
+        if (e.daily) { lastDaily = e; await addAlts(); continue; }
+        if (m !== main && (e.status === 400 || e.status === 404)) continue;   // a backup model that does not take this request
+        throw e;
+      }
+    }
+    if (!$("alwaysAudio").checked || round >= 2) throw lastDaily || dailyError(main, apiKeys().length, "");
+    await waitForReset(ui);
+  }
+}
+async function waitForReset(ui) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hourCycle: "h23", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date()).map(x => [x.type, Number(x.value)]));
+  const until = Date.now() + ((24 - p.hour) * 3600 - p.minute * 60 - p.second + 120) * 1000, at = quotaResetText();
+  const show = () => status(ui.target || "audioStatus", "warn", `${ui.label || ""}\nسقف روزانه همه مدل های صدا در همه کلیدها پر است. برنامه خودش صبر می کند و ساعت ${at} ادامه می دهد (${fa(fmt(Math.max(0, (until - Date.now()) / 1000)))} مانده).\nصفحه را باز بگذارید و کامپیوتر را به خواب نبرید. برای ادامه زودتر، کلید یک حساب Google دیگر را در بخش ۰ بگذارید.`);
+  // counted down by the sleeps as well as the clock (whichever ends first), so a late timer never waits past the reset
+  for (let left = until - Date.now(); left > 0 && Date.now() < until; left -= 30000) {
+    show(); await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
+    if (apiKeys().some(k => ![...dayFull.keys()].some(x => x.startsWith(k + "|")))) break;   // a new key was added: try it now
+  }
+  dayFull.clear();
 }
 // Make the audio of the given parts. feed (optional): parts arrive one by one from the style job.
 async function makeAudio(only, overwrite, feed) {

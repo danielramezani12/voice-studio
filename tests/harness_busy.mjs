@@ -66,6 +66,7 @@ let convText = ""; Object.defineProperty(el("convStatus"), "textContent", { get:
 // the page restores saved values on start; set the test inputs afterwards
 el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE"; el("autoAudio").checked = false;
 el("key2").value = /^daily/.test(scenario) ? "FAKE2" : "";
+el("alwaysAudio").checked = false;   // these scenarios test the retries themselves; harness_quota.mjs tests "audio no matter what"
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
 await ctx.__run(true);
 console.log(`scenario=${scenario}`);

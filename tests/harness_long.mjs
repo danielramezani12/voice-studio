@@ -75,7 +75,7 @@ vm.runInContext(code + "\n;globalThis.__api = { run, retryStyles, makeAudio, che
 const api = ctx.__api;
 el("src").value = fs.readFileSync(srcPath, "utf8"); el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5";
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts"; el("episode").value = "northwind";
-el("autoAudio").checked = true; el("fixSpeed").checked = true; el("targetWpm").value = "165"; el("trimPauses").checked = true; el("maxPause").value = "0.8"; el("cleanEdges").checked = true;
+el("alwaysAudio").checked = false; el("autoAudio").checked = true; el("fixSpeed").checked = true; el("targetWpm").value = "165"; el("trimPauses").checked = true; el("maxPause").value = "0.8"; el("cleanEdges").checked = true;
 
 // ---- 1) whole episode in one go
 await api.run(true);
