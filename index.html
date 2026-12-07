@@ -88,6 +88,7 @@ table.sum td.n { font-family: var(--mono); direction: ltr; text-align: right; wh
 table.sum tr.fail td:last-child { color: #FF8A96; } table.sum tr.warn td:last-child { color: var(--amber); } table.sum tr.ok td:last-child { color: var(--green); }
 table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 .sumwrap { overflow-x: auto; }
+[hidden] { display: none !important; }   /* 2026-12-07d: .update (display:flex) kept the empty update bar on screen */
 .update { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .bar i { display: block; height: 100%; width: 0; background: var(--cyan); transition: width .3s; }
 </style>
@@ -216,7 +217,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07c";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07d";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
