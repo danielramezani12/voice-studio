@@ -215,7 +215,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-06b";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07a";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -553,8 +553,31 @@ SCRIPT
 const WAITS = [5, 15, 30, 60];             // seconds between attempts; 5 attempts in total
 const LIMIT = { text: 150, tts: 240 };     // a request without an answer after this long is cancelled and tried again
 const thinkingRejected = new Set();        // models that refused thinkingConfig (400): sent without it from then on
+/* 2026-12-07a: what a 429 says. Google puts the quota that ran out in error.details: QuotaFailure.violations[].quotaId
+   ("...PerDay..." = the daily quota, "...PerMinute..." = per minute) with quotaValue (the limit), and RetryInfo.retryDelay.
+   A daily quota does not come back by waiting a minute: it resets at midnight Pacific time. */
+function quotaInfo(text) {
+  let e = {}; try { e = JSON.parse(text).error || {}; } catch {}
+  const det = e.details || [], v = det.flatMap(d => d.violations || [])[0] || {};
+  const id = v.quotaId || "", msg = e.message || "";
+  const delay = Number(String(det.find(d => d.retryDelay)?.retryDelay || (msg.match(/retry in ([\d.]+)s/i) || [])[1] || "").replace(/s$/, "")) || 0;
+  return { daily: /PerDay/i.test(id), minute: /PerMinute/i.test(id), limit: v.quotaValue || (msg.match(/limit: (\d+)/) || [])[1] || "", delay, id, msg: (id ? id + " · " : "") + msg.split("\n")[0] };
+}
+// next midnight in America/Los_Angeles (when Gemini daily quotas reset), as a time in Iran
+function quotaResetText(now = Date.now()) {
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hourCycle: "h23", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(now)).map(x => [x.type, Number(x.value)]));
+    const at = new Date(now + ((24 - p.hour) * 3600 - p.minute * 60 - p.second) * 1000);
+    return at.toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", hour: "2-digit", minute: "2-digit" }) + " به وقت ایران";
+  } catch { return "نیمه شب به وقت کالیفرنیا"; }
+}
+const dayFull = new Map();                 // `${key}|${model}` -> time its daily quota was found full (skipped until the reset)
+const isDayFull = (key, model) => { const t = dayFull.get(key + "|" + model); return !!t && quotaResetText(t) === quotaResetText() && Date.now() - t < 864e5; };
+const quotaLabel = (q) => q.daily ? `سقف روزانه${q.limit ? ` (${fa(q.limit)} درخواست در روز)` : ""}` : q.minute ? `سقف در دقیقه${q.limit ? ` (${fa(q.limit)} درخواست)` : ""}` : "سقف استفاده";
 async function gemini(model, body, ui = {}) {
   const keys = apiKeys();
+  if (keys.length && keys.every(k => isDayFull(k, model))) throw dailyError(model, keys.length, "");
+  if (keys.length > 1 && isDayFull(keys[keyIdx % keys.length], model)) keyIdx = (keyIdx + 1) % keys.length;
   let key = keys[keyIdx % Math.max(1, keys.length)] || "", swapped = 0;
   if (!key) throw fatal("برای این کار کلید Google AI Studio لازم است. کلید را در بخش ۰ (بالای صفحه) وارد کنید، یا «بدون اینترنت آماده کن» را بزنید.");
   let last = "", lastCode = "";
@@ -564,7 +587,7 @@ async function gemini(model, body, ui = {}) {
   // Live status, refreshed every second: attempt, last error, what we are waiting for, total time.
   const show = (phase) => { ui.render = () => status(ui.target || "convStatus", "info", `${ui.label ? ui.label + "\n" : ""}${phase()} · مدل ${model} · کل زمان: ${fa(fmt((Date.now() - t0) / 1000))}`); ui.render(); };
   const tick = setInterval(() => ui.render && ui.render(), 1000);
-  const pause = async (attempt) => { const s = WAITS[attempt - 1]; stat.wait += s; await waitWithCountdown(s, attempt, tries, lastCode, show); };
+  const pause = async (attempt, min = 0) => { const s = Math.max(WAITS[attempt - 1], min); stat.wait += s; await waitWithCountdown(s, attempt, tries, lastCode, show); };
   try {
   for (let attempt = 1; attempt <= tries; attempt++) {
     let res, text;
@@ -607,15 +630,24 @@ async function gemini(model, body, ui = {}) {
       throw fatal(msg + "\nپاسخ سرور: " + keys.reduce((d, k) => d.replace(k, "***"), detail).slice(0, 200));
     }
     if (hints[res.status]) { const msg = hints[res.status] + "\nپاسخ سرور: " + detail.replace(key, "***").slice(0, 200); throw res.status === 400 ? new UserError(msg) : fatal(msg); }
-    last = res.status === 429 ? "سقف استفاده پر شد (429)." : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
-    lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : res.status === 429 ? "، سقف استفاده" : "");
-    if (res.status === 429 && keys.length > 1) {
+    const q = res.status === 429 ? quotaInfo(text) : null;
+    last = q ? `${quotaLabel(q)} پر شد (429).` : res.status === 503 ? "سرورهای Gemini شلوغ اند (503)." : `خطای سرور (${res.status}).`;
+    lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : q ? "، " + quotaLabel(q) : "");
+    if (q?.daily) {
+      // the daily quota of this key and model is full: waiting will not help today; try the other key, else stop
+      dayFull.set(key + "|" + model, Date.now()); stat.tries--; attempt--;
+      const other = keys.findIndex(k => !isDayFull(k, model));
+      if (other < 0) throw dailyError(model, keys.length, keys.reduce((d, k) => d.replace(k, "***"), q.msg));
+      keyIdx = other; lastCode += ` · رفت روی کلید ${fa(other + 1)}`;
+      continue;
+    }
+    if (q && keys.length > 1) {
       // quota of this key is full: move to the other key; the first switch in a request goes out at once
       keyIdx = (keyIdx + 1) % keys.length;
       lastCode += ` · رفت روی کلید ${fa(keyIdx + 1)}`;
       if (swapped++ < keys.length - 1) { attempt--; continue; }
     }
-    if (attempt < tries) await pause(attempt);
+    if (attempt < tries) await pause(attempt, q?.delay ? Math.min(90, Math.ceil(q.delay) + 2) : 0);
   }
   const err = new UserError(`${last}\nGemini بعد از ${fa(tries)} تلاش جواب نداد و کار متوقف شد. «تلاش دوباره» را بزنید یا چند دقیقه بعد امتحان کنید.`);
   err.busy = true; err.retry = true;
@@ -629,6 +661,13 @@ async function waitWithCountdown(sec, attempt, tries, code, show) {
 }
 const fa = (x) => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 class UserError extends Error {}
+// daily quota full on every key: stop the whole job (every part would fail the same way) but keep "Try again"
+function dailyError(model, n, detail) {
+  const e = fatal(`سقف روزانه مدل ${model} ${n > 1 ? "برای هر دو کلید" : "برای این کلید"} پر شده است (429). تلاش دوباره امروز فایده ندارد.\nسقف ساعت ${quotaResetText()} دوباره باز می شود (نیمه شب به وقت کالیفرنیا).` +
+    (n > 1 ? "\nاگر دو کلید از یک پروژه Google Cloud باشند، سقفشان یکی است. کلید دوم را در AI Studio با «Create API key» در یک پروژه تازه (یا با یک حساب Google دیگر) بسازید." : "\nبرای ادامه امروز، یک کلید دوم از یک پروژه یا حساب Google دیگر در بخش ۰ بگذارید.") +
+    (detail ? "\nپاسخ سرور: " + detail.slice(0, 200) : ""));
+  e.retry = true; e.daily = true; return e;
+}
 // A fatal error stops the whole job (no key, key rejected, wrong model, location): every part would fail the same way.
 function fatal(msg) { const e = new UserError(msg); e.fatal = true; return e; }
 
