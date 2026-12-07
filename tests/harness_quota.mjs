@@ -67,6 +67,7 @@ setup(); full = new Set(["gemini-3.8-flash"]);
 await api.run(true);
 const n1 = parts().length;
 ok(parts().every(p => p.offline && !p.pending) && Object.keys(api.audio).length === n1, `text quota full: all ${n1} parts got offline styles and all audio was made`);
+ok(parts().every(p => new Set(p.blocks.map(b => b.style)).size >= 3) && !api.check("", el("out").value).warns.some(w => /style مختلف/.test(w)), "2026-12-07f: every offline long part has at least 3 different styles (no warning)");
 ok(calls.filter(c => c.startsWith("gemini-3.8-flash@")).length === 2, `only one text request per key, then offline at once (${calls.filter(c => c.startsWith("gemini-3.8-flash@")).length})`);
 ok(/بدون اینترنت/.test(el("convStatus").textContent) && /style بدون اینترنت/.test(el("summary").innerHTML), "status and summary say the styles are offline");
 

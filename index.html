@@ -217,7 +217,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07e";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07f";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -728,6 +728,27 @@ function offlineStyles(skeleton) {
     }
     // energy rises and falls: a block in the same energy group as the one before moves to its partner in the other group
     for (let i = 1; i < blocks.length; i++) if (LIVELY.includes(blocks[i].style) === LIVELY.includes(blocks[i - 1].style)) blocks[i].style = ENERGY_PARTNER[blocks[i].style];
+    // 2026-12-07f: a long part needs at least 3 different styles (the check warns otherwise). A part with one or two
+    // paragraphs gave one block offline: split the longest block at the sentence nearest its middle (no word changes)
+    // and give the new block a style from the other energy group that the part does not use yet.
+    if (!isShort) {
+      const sentences = (bl) => bl.text.join(" ").match(/[^.!?]+(?:[.!?]+["')]*)+\s*|[^.!?]+$/g) || [bl.text.join(" ")];
+      while (new Set(blocks.map(x => x.style)).size < 3 && blocks.length < maxBlocks) {
+        let k = -1, best = 0;
+        blocks.forEach((bl, i) => { const w = wordsIn(bl.text.join(" ")); if (sentences(bl).length >= 2 && w > best) { best = w; k = i; } });
+        if (k < 0) break;
+        const ss = sentences(blocks[k]), tot = wordsIn(ss.join("")), need = 3 - new Set(blocks.map(x => x.style)).size;   // one block, two missing: cut at a third
+        let acc = 0, cut = ss.length - 1;
+        for (let i = 0; i < ss.length - 1; i++) { acc += wordsIn(ss[i]); if (acc >= tot / (need + 1)) { cut = i + 1; break; } }
+        blocks.splice(k, 1, { style: blocks[k].style, text: [ss.slice(0, cut).join("").trim()] }, { style: "", text: [ss.slice(cut).join("").trim()] });
+        for (let i = 0; i < blocks.length; i++) {
+          const prev = blocks[i - 1]?.style;
+          if (blocks[i].style && !(prev && LIVELY.includes(blocks[i].style) === LIVELY.includes(prev))) continue;
+          const group = prev ? (LIVELY.includes(prev) ? CALM : LIVELY) : LIVELY, used = new Set(blocks.filter((x, j) => j !== i).map(x => x.style));
+          blocks[i].style = group.find(x => !used.has(x)) || group[0];
+        }
+      }
+    }
     // keep only one <long pause> per part
     let seen = false;
     for (const b of blocks) b.text = b.text.map(t => t.replace(/<long pause>/g, m => (seen ? "" : (seen = true, m)))).map(t => t.replace(/\s{2,}/g, " ").trim());
