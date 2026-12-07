@@ -51,7 +51,7 @@ const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: fakeFe
   navigator: {}, window: { showDirectoryPicker: async () => dir }, location: { protocol: "file:", pathname: "/" } };
 ctx.window.showDirectoryPicker = async () => dir; ctx.showDirectoryPicker = ctx.window.showDirectoryPicker;
 vm.createContext(ctx);
-vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, confirmNameAndFolder, setDir: (h) => { dirHandle = h; } };", ctx);
+vm.runInContext(code + "\n;globalThis.__api = { run, wordsIn, fileOf, histList, confirmNameAndFolder, getKeyIdx: () => keyIdx, setDir: (h) => { dirHandle = h; } };", ctx);
 const api = ctx.__api; api.setDir(dir);
 const set = (src, ep = "") => { el("src").value = src; el("episode").value = ep; };
 el("subFolder").checked = false; el("key").value = "FAKE"; el("kind").value = "auto"; el("partMin").value = "1.5"; el("fullStory").checked = true; el("autoAudio").checked = true;
@@ -102,5 +102,13 @@ ok(api.confirmNameAndFolder() === false && asked.length === 1 && /crowdstrike-03
 answer = true;
 ok(api.confirmNameAndFolder() === true && asked.length === 2, "OK: the job starts");
 ok(api.confirmNameAndFolder() === true && asked.length === 2, "same text again (e.g. «تلاش دوباره»): not asked again");
+// 2026-12-07b: with two keys, every new text starts on the other key (other Google account); the same text keeps its key
+el("key").value = "K1"; el("key2").value = "K2"; mem.keyIdx = "0";
+el("src").value = "Text number one, a new episode."; api.confirmNameAndFolder(); const k1 = api.getKeyIdx();
+api.confirmNameAndFolder(); const k1b = api.getKeyIdx();
+el("src").value = "Text number two, another episode."; api.confirmNameAndFolder(); const k2 = api.getKeyIdx();
+ok(k1 === 1 && k1b === 1 && k2 === 0 && mem.keyIdx === "0", `new text alternates keys, same text keeps it (${k1},${k1b},${k2})`);
+el("key2").value = ""; el("src").value = "Text number three."; mem.keyIdx = "0"; api.confirmNameAndFolder();
+ok(mem.keyIdx === "0", "one key only: nothing to alternate");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;

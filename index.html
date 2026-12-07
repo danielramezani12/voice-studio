@@ -215,7 +215,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07a";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07b";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -243,7 +243,7 @@ $("key2").addEventListener("input", saveKey2);
 $("key2").addEventListener("change", saveKey2);
 // Keys in use: the first, then the second when given. keyIdx = the key requests go out with now; a 429
 // (quota full) moves it to the other key at once, for every job (styles and audio share it).
-let keyIdx = 0;
+let keyIdx = Number(store.get("keyIdx", 0)) || 0;   // saved, so new texts keep alternating between keys across visits
 const apiKeys = () => [$("key").value.trim(), $("key2").value.trim()].filter(Boolean);
 function saveKey() {
   const k = $("key").value.trim();
@@ -254,7 +254,7 @@ function saveKey() {
 }
 $("key").addEventListener("input", saveKey);
 $("key").addEventListener("change", saveKey);
-$("btnKeyClear").onclick = () => { $("key").value = ""; $("key2").value = ""; store.set("key", ""); store.set("key2", ""); keyIdx = 0; status("keyStatus", "info", "هر دو کلید از این مرورگر پاک شدند."); };
+$("btnKeyClear").onclick = () => { $("key").value = ""; $("key2").value = ""; store.set("key", ""); store.set("key2", ""); keyIdx = 0; store.set("keyIdx", 0); status("keyStatus", "info", "هر دو کلید از این مرورگر پاک شدند."); };
 $("btnKeyTest").onclick = async () => {
   const ks = [$("key").value.trim(), $("key2").value.trim()];
   if (!ks[0] && !ks[1]) return status("keyStatus", "err", "اول کلید را وارد کنید.");
@@ -997,7 +997,21 @@ async function latestVersion() {
    "03-crowdstrike-long-N.wav" in folder 03. So when the text is new, the name and folder are confirmed first
    (after the folder picker, so the picker still gets the click). Shorts of the same episode just press OK. */
 const srcPrint = (t) => (t || "").replace(/\s+/g, " ").trim().slice(0, 200);
+/* 2026-12-07b: with two keys (two Google accounts, each with its own quota), every new text starts on the other key,
+   so the two projects share the work. Remembered in this browser (keyIdx), so it alternates across visits too. */
 function confirmNameAndFolder() {
+  const fp = srcPrint($("src").value), isNew = !!fp && fp !== store.get("jobSrc", "");
+  const ok = askNameAndFolder();
+  if (ok && isNew) nextKey();
+  return ok;
+}
+function nextKey() {
+  const n = apiKeys().length;
+  if (n < 2) return;
+  keyIdx = (Number(store.get("keyIdx", 0)) + 1) % n; store.set("keyIdx", keyIdx);
+  status("keyStatus", "ok", `متن تازه: این کار با کلید ${keyIdx ? "دوم" : "اول"} (…${apiKeys()[keyIdx].slice(-4)}) شروع می شود. کار بعدی با متن تازه، با کلید دیگر.`);
+}
+function askNameAndFolder() {
   const fp = srcPrint($("src").value);
   if (!fp || fp === store.get("jobSrc", "")) return true;            // same text as the last job: nothing to ask
   if (dirHandle && $("subFolder").checked && !safeName()) {          // one folder per episode needs a name
