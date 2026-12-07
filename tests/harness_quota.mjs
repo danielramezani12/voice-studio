@@ -95,5 +95,17 @@ setup(); el("alwaysAudio").checked = false; full = new Set(["gemini-3.8-flash"])
 await api.run(true);
 ok(/سقف روزانه/.test(el("convStatus").textContent) && !Object.keys(api.audio).length, "option off: daily quota stops the job, nothing made");
 
+// 6) 2026-12-07e: the "daily quota full" marks survive a reload, stored by the key's last 6 characters only
+{
+  const mem = {}, mkctx = () => { const e = {}; const g = (id) => e[id] ??= { id, value: "", checked: false, dataset: {}, style: {}, appendChild() {}, querySelector() { return g(id + "q"); }, addEventListener() {}, select() {} };
+    return { console, Intl, setTimeout: () => 0, setInterval: () => 1, clearInterval() {}, fetch: async () => ({ ok: false, status: 500, text: async () => "" }), document: { getElementById: g, createElement: () => g("x" + Math.random()), body: { appendChild() {} } },
+      localStorage: { getItem: (k) => k in mem ? mem[k] : null, setItem: (k, v) => { mem[k] = String(v); }, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, navigator: {}, window: {}, location: { protocol: "file:", pathname: "/" } }; };
+  mem["br-vs:key"] = JSON.stringify("AAAAAAAAAAAAkey111111"); mem["br-vs:key2"] = JSON.stringify("BBBBBBBBBBBBkey222222");
+  let c = mkctx(); vm.createContext(c); vm.runInContext(code + ";globalThis.t={dayFull,dayFullSave,isDayFull};", c);
+  c.t.dayFull.set("AAAAAAAAAAAAkey111111|gemini-3.8-flash", Date.now()); c.t.dayFullSave();
+  const stored = mem["br-vs:dayFull"];
+  c = mkctx(); vm.createContext(c); vm.runInContext(code + ";globalThis.t={dayFull,dayFullSave,isDayFull};", c);
+  ok(!stored.includes("AAAAAAAAAAAA") && c.t.isDayFull("AAAAAAAAAAAAkey111111", "gemini-3.8-flash") && !c.t.isDayFull("BBBBBBBBBBBBkey222222", "gemini-3.8-flash"), "daily-full mark kept after a reload (key tail only, other key untouched)");
+}
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;

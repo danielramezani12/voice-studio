@@ -217,7 +217,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07d";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07e";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -575,7 +575,13 @@ function quotaResetText(now = Date.now()) {
     return at.toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", hour: "2-digit", minute: "2-digit" }) + " به وقت ایران";
   } catch { return "نیمه شب به وقت کالیفرنیا"; }
 }
-const dayFull = new Map();                 // `${key}|${model}` -> time its daily quota was found full (skipped until the reset)
+// `${key}|${model}` -> time its daily quota was found full (skipped until the reset). 2026-12-07e: kept in this browser
+// (by the key's last 6 characters, never the whole key), so after a reload the first request of the day is not wasted.
+const dayFull = new Map();
+try { for (const [k, t] of Object.entries(store.get("dayFull", {}))) dayFull.set(k, t); } catch {}
+const dayFullSave = () => { const o = {}; for (const [k, t] of dayFull) { const [key, model] = k.split("|"); o[key.slice(-6) + "|" + model] = t; } store.set("dayFull", o); };
+const dayFullLoad = () => { const keys = apiKeys(); for (const [k, t] of [...dayFull]) { const [tail, model] = k.split("|"); const full = keys.find(x => x.length > 6 && x.slice(-6) === tail); if (full) { dayFull.delete(k); dayFull.set(full + "|" + model, t); } } };
+dayFullLoad();
 const isDayFull = (key, model) => { const t = dayFull.get(key + "|" + model); return !!t && quotaResetText(t) === quotaResetText() && Date.now() - t < 864e5; };
 const quotaLabel = (q) => q.daily ? `سقف روزانه${q.limit ? ` (${fa(q.limit)} درخواست در روز)` : ""}` : q.minute ? `سقف در دقیقه${q.limit ? ` (${fa(q.limit)} درخواست)` : ""}` : "سقف استفاده";
 async function gemini(model, body, ui = {}) {
@@ -639,7 +645,7 @@ async function gemini(model, body, ui = {}) {
     lastCode = `خطای ${res.status}` + (res.status === 503 ? "، سرور شلوغ" : q ? "، " + quotaLabel(q) : "");
     if (q?.daily) {
       // the daily quota of this key and model is full: waiting will not help today; try the other key, else stop
-      dayFull.set(key + "|" + model, Date.now()); stat.tries--; attempt--;
+      dayFull.set(key + "|" + model, Date.now()); dayFullSave(); stat.tries--; attempt--;
       const other = keys.findIndex(k => !isDayFull(k, model));
       if (other < 0) throw dailyError(model, keys.length, keys.reduce((d, k) => d.replace(k, "***"), q.msg));
       keyIdx = other; lastCode += ` · رفت روی کلید ${fa(other + 1)}`;
@@ -1279,7 +1285,7 @@ async function waitForReset(ui) {
     show(); await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
     if (apiKeys().some(k => ![...dayFull.keys()].some(x => x.startsWith(k + "|")))) break;   // a new key was added: try it now
   }
-  dayFull.clear();
+  dayFull.clear(); dayFullSave();
 }
 // Make the audio of the given parts. feed (optional): parts arrive one by one from the style job.
 async function makeAudio(only, overwrite, feed) {
