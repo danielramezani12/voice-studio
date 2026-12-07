@@ -72,6 +72,12 @@ Paste a script from Claude, get TTS blocks with style and text, and make the aud
 - **ساخت صدا:** همان رفتار، بخش به بخش. خطاهایی که برای همه بخش ها یکسان است (کلید نامعتبر، مدل اشتباه، موقعیت مکانی) کل کار را متوقف می کنند.
 - خطاهای 400، 401، 403 و 404 دوباره امتحان نمی شوند و پیام راهنما دارند (با دو کلید، پیام می گوید کدام کلید).
 - **دو کلید** (از نسخه 2026-12-06b، بخش ۰): اگر «کلید دوم» پر باشد، با خطای 429 (سقف استفاده) برنامه بدون انتظار روی کلید دیگر می رود و کارهای بعدی (style و صدا) هم با همان ادامه می دهند؛ اگر سقف آن هم پر شود، بعد از انتظار معمول دوباره کلید عوض می شود. وضعیت زنده «کلید ۱» یا «کلید ۲» را نشان می دهد. «تست کلید» هر دو را تست می کند. کلید دوم بهتر است از یک حساب Google (پروژه) دیگر باشد، چون سقف برای هر پروژه است.
+- **GitHub: قسمت های آماده صدا** (از نسخه 2026-12-07i، بخش G):
+  - کلید GitHub از نوع fine-grained، فقط برای مخزن `blast-radius-scripts`، با دسترسی Contents: Read and write. کلید فقط در localStorage همین مرورگر (`br-vs:ghToken`) می ماند و فقط به api.github.com فرستاده می شود؛ هرگز در کد یا مخزن voice-studio نیست (این سایت عمومی است).
+  - «فهرست آماده صدا»: همه `episodes/*/status.md` خوانده می شوند؛ قسمت هایی که `script: تأیید شد` دارند و خط voice آن ها خالی یا `-` است، دکمه می گیرند.
+  - با انتخاب قسمت، `script/script.md` در بخش ۱ می رود و `script/shorts.md` آماده می ماند («متن Shortها را بگذار»)؛ «نام قسمت» همان نام پوشه قسمت می شود.
+  - فایل های ساخته شده آن قسمت در صفحه نگه داشته می شوند (لانگ و Shortها از دو کار جدا؛ فقط تا وقتی صفحه باز است).
+  - «ارسال به GitHub»: اول جمله اول هر Short با shorts.md مقایسه می شود؛ اگر نخواند، هیچ چیز ارسال نمی شود و هشدار می آید. بعد در **یک commit** روی main: `episodes/NN/voice/1.wav ...` و `short1.wav ...`، و در status.md خط `voice: تحویل شد — تاریخ — سرعت ۱۶۵` و یک یادداشت `[صدا]` با فهرست فایل ها (و «فقط لانگ» یا «فقط Shortها» اگر همین ساخته شده).
 - **ادامه با Gemini وقتی سقف روزانه پر شد** (گزینه زیر «آماده کن»، پیش فرض روشن؛ از 2026-12-07c، از 2026-12-07h **هرگز بدون اینترنت**):
   - اگر سقف روزانه مدل متنی در همه کلیدها پر باشد، style را یک **مدل متنی دیگر Gemini** حساب می نویسد (از فهرست مدل ها: نام gemini-…، flash اول، lite آخر، بدون tts/embedding/image و مانند آن). خط `// STYLE MODEL: نام مدل` در اسکریپت (خوانده نمی شود) و جدول خلاصه آن را نشان می دهد.
   - اگر سقف روزانه مدل صدا در همه کلیدها پر باشد، یک **مدل صدای دیگر** (نامش tts دارد؛ صدا همان Enceladus) می سازد؛ جدول خلاصه هشدار «مدل پشتیبان» می دهد.
@@ -124,6 +130,7 @@ node tests/harness_busy.mjs index.html tests/fixtures/old_short_a.txt daily-both
 node tests/harness_busy.mjs index.html tests/fixtures/old_short_a.txt daily-key1
 node tests/harness_busy.mjs index.html tests/fixtures/old_short_a.txt minute-then-ok
 node tests/harness_quota.mjs index.html tests/fixtures/long_episode.txt
+node tests/harness_github.mjs index.html tests/fixtures/long_episode.txt
 node tests/harness_audio.mjs index.html
 node tests/harness_long.mjs index.html tests/fixtures/long_episode.txt
 node tests/harness_names.mjs index.html
@@ -135,6 +142,7 @@ node tests/harness_names.mjs index.html
 | `harness_old.mjs` | اسکریپت قدیمی با براکت → تگ `<...>` و style | `errors=0` |
 | `harness_busy.mjs` | رفتار 503 با سناریوهای `ok`، `all-busy`، `busy-then-ok` و متن وضعیت زنده | `all-busy` → ۵ تلاش، توقف، دکمه «تلاش دوباره»، بدون نسخه بدون اینترنت؛ `busy-then-ok` → آماده در تلاش ۳؛ `hang-then-ok` → درخواست گیرکرده بعد از ۱۵۰ ثانیه لغو و در تلاش ۲ آماده؛ `no-thinking` → بدون thinkingConfig دوباره فرستاده می شود؛ `daily-both` → سقف روزانه هر دو کلید: یک درخواست با هر کلید، توقف با ساعت باز شدن؛ `daily-key1` → فورا روی کلید ۲؛ `minute-then-ok` → انتظار به اندازه `retryDelay` |
 | `harness_long.mjs` | کار اصلی: کل یک ویدیوی ۱۳ دقیقه ای با Gemini ساختگی؛ بخش بندی طبیعی، یک درخواست برای هر بخش، تلاش دوباره فقط برای بخش ناموفق (style و صدا)، بدون حالت بدون اینترنت خودکار، ساخت صدای هر بخش هم زمان با style بخش های بعدی، درخواست «فکر کردن کم»، ستون زمان و «کل کار»، ساخت دوباره صدای مشکوک، شروع و پایان ۰٫۱۵ و ۰٫۵ ثانیه، جدول خلاصه | `all passed` |
+| `harness_github.mjs` | بخش G با GitHub و Gemini جعلی: فهرست آماده صدا، بارگذاری script.md و shorts.md، یک commit با wavها و خط voice، توقف ارسال وقتی جمله اول Short نمی خواند، یادداشت «فقط لانگ»، کلید فقط در localStorage | `all passed` |
 | `harness_quota.mjs` | ادامه با Gemini: سقف مدل متنی → مدل متنی پشتیبان؛ همه مدل های متنی پر → صبر و ادامه؛ سقف مدل صدا → مدل صدای پشتیبان؛ همه پر → صبر و ادامه؛ 503 در style → NOT READY (هرگز بدون اینترنت)؛ گزینه خاموش → توقف؛ ذخیره علامت سقف پر | `all passed` |
 | `harness_names.mjs` | نام فایل ها (Short بدون تیتر، شماره آزاد بعدی Short در پوشه، `long2-…` وقتی `long-…` هست، نام قسمت جلوی نام، پرسیدن نام و پوشه برای متن تازه، کلید یکی در میان برای متن تازه، زیرپوشه هر قسمت، پوشه `shorts` برای Shortها، رفتن به کلید دوم با 429) و تاریخچه (ثبت با تاریخ، حذف یکی، باز کردن کار قبلی) | `all passed` |
 | `harness_audio.mjs` | هدف پیش فرض ۱۶۵ (۱۵۰ ذخیره شده ← ۱۶۵)، فهرست پرانرژی تر styleها، کوتاه کردن مکث ها، اندازه گیری سرعت بدون مکث، کند کردن بدون تغییر زیر و بمی، سقف ۱٫۳۵ برابر، محدوده ±۵ دور هدف، سرعت پردازش فایل ۲ دقیقه ای، فهرست جدید styleها، چرخش انرژی (دو گروه، prompt، هشدارهای بررسی)، حذف کامل History | `all passed` |

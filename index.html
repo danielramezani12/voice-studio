@@ -120,6 +120,31 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
   </section>
 
   <section>
+    <h2><span class="n">G</span>GitHub: قسمت های آماده صدا</h2>
+    <div class="row">
+      <label for="ghToken">کلید GitHub (fine-grained، فقط مخزن blast-radius-scripts، دسترسی Contents: Read and write؛ فقط در همین مرورگر می ماند)
+        <input type="password" id="ghToken" autocomplete="off" placeholder="github_pat_...">
+      </label>
+      <label for="ghRepo">مخزن
+        <input type="text" id="ghRepo" class="ltr" placeholder="owner/repo">
+      </label>
+    </div>
+    <div class="row">
+      <button id="btnGhList">فهرست «آماده صدا»</button>
+      <button id="btnGhClear">پاک کردن کلید GitHub</button>
+    </div>
+    <p class="hint">کلید را در github.com ← Settings ← Developer settings ← Fine-grained tokens بسازید: Repository access = Only select repositories ← blast-radius-scripts؛ Permissions ← Contents = Read and write. این کلید هرگز در کد یا مخزن voice-studio نمی رود.</p>
+    <div id="ghList"></div>
+    <div class="row" id="ghPick" hidden>
+      <span id="ghEp" class="ltr"></span>
+      <button id="btnGhLong">متن لانگ را بگذار</button>
+      <button id="btnGhShorts">متن Shortها را بگذار</button>
+      <button class="primary" id="btnGhSend">ارسال به GitHub</button>
+    </div>
+    <p class="status" id="ghStatus" hidden></p>
+  </section>
+
+  <section>
     <h2><span class="n">1</span>متن یا سناریو را بچسبانید</h2>
     <textarea id="src" spellcheck="false" aria-label="Script from Claude" placeholder="Paste the script.md / shorts.md text you got from Claude here."></textarea>
     <div class="row">
@@ -217,7 +242,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07h";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07i";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -1157,6 +1182,7 @@ $("btnFolder").onclick = async () => {
   catch (e) { if (e.name !== "AbortError") status("audioStatus", "err", "پوشه انتخاب نشد: " + e.message); }
 };
 function resetParts() {
+  try { ghKeep(); } catch {}   // files of the chosen GitHub episode are kept for «ارسال به GitHub» before the page clears them
   for (const k in audio) { URL.revokeObjectURL(audio[k].url); delete audio[k]; }
   for (const k in audioFail) delete audioFail[k];
   for (const k in fileNames) delete fileNames[k];
@@ -1705,6 +1731,160 @@ async function checkForUpdate() {
 $("btnUpdate").onclick = async () => { const v = await latestVersion(); if (v && v > APP_VERSION) reloadTo(v); else location.reload(); };
 checkForUpdate();
 setInterval(checkForUpdate, 5 * 60 * 1000);
+
+/* ------------------------------------------------------------ GitHub: blast-radius-scripts (2026-12-07i)
+   The token (fine-grained, that repo only, Contents read/write) stays in this browser's localStorage; this site is
+   public, so it is never in the code or the voice-studio repository. The list shows episodes whose status.md says
+   "script: تأیید شد" and whose voice line is empty ("-"). Choosing one loads script/script.md (long) and
+   script/shorts.md (short1, short2 ...). «ارسال به GitHub» puts the wavs in episodes/NN/voice/ (1.wav ...,
+   short1.wav ...) and sets the voice line of status.md in the same commit. */
+const GH_API = "https://api.github.com";
+$("ghToken").value = store.get("ghToken", "");
+$("ghRepo").value = store.get("ghRepo", "danielramezani12/blast-radius-scripts");
+$("ghToken").addEventListener("input", () => store.set("ghToken", $("ghToken").value.trim()));
+$("ghRepo").addEventListener("input", () => store.set("ghRepo", $("ghRepo").value.trim()));
+$("btnGhClear").onclick = () => { $("ghToken").value = ""; store.set("ghToken", ""); status("ghStatus", "info", "کلید GitHub از این مرورگر پاک شد."); };
+const gh = { ep: store.get("ghEp", ""), long: "", shorts: "", bag: new Map() };   // bag: file name -> { blob, kind, seconds, text }
+if (gh.ep) { $("ghPick").hidden = false; $("ghEp").textContent = gh.ep; }
+async function ghFetch(path, opt = {}) {
+  const token = $("ghToken").value.trim(), repo = $("ghRepo").value.trim();
+  if (!token) throw new UserError("اول کلید GitHub را در بخش G وارد کنید.");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new UserError("نام مخزن باید به شکل owner/repo باشد.");
+  let res;
+  try {
+    res = await fetch(`${GH_API}/repos/${repo}${path}`, { ...opt, headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + token, "X-GitHub-Api-Version": "2022-11-28", ...(opt.headers || {}) } });
+  } catch { throw new UserError("اتصال به GitHub برقرار نشد. اینترنت یا VPN را بررسی کنید."); }
+  if (res.ok) return res;
+  const why = { 401: "کلید GitHub پذیرفته نشد (401). کلید را دوباره بسازید یا کپی کنید.", 403: "GitHub دسترسی نداد (403). کلید باید Contents: Read and write برای همین مخزن داشته باشد.", 404: "پیدا نشد (404). نام مخزن را بررسی کنید و مطمئن شوید کلید به همین مخزن دسترسی دارد.", 409: "مخزن تغییر کرد (409).", 422: "GitHub درخواست را نپذیرفت (422)." }[res.status] || `خطای GitHub (${res.status}).`;
+  const e = new UserError(why + " " + (await res.text().catch(() => "")).slice(0, 160)); e.status = res.status; throw e;
+}
+const ghRaw = async (path) => (await ghFetch(path, { headers: { Accept: "application/vnd.github.raw+json" } })).text();
+const ghJson = async (path, body, method = "POST") => (await ghFetch(path, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})).json();
+const statusLine = (txt, k) => { const m = txt.match(new RegExp("^" + k + ":[ \\t]*(.*)$", "m")); return m ? m[1].trim() : null; };
+const scriptApproved = (txt) => /^ت[أا]یید شد/.test(statusLine(txt, "script") || "");
+const voiceEmpty = (txt) => { const v = statusLine(txt, "voice"); return v === null || v === "" || v === "-"; };
+async function ghList() {
+  status("ghStatus", "info", "در حال خواندن status.md قسمت ها از GitHub ...");
+  try {
+    const dirs = (await ghJson("/contents/episodes")).filter(x => x.type === "dir" && !x.name.startsWith("_")).map(x => x.name).sort();
+    const ready = [], other = [];
+    for (const d of dirs) {
+      let txt = ""; try { txt = await ghRaw(`/contents/episodes/${encodeURIComponent(d)}/status.md`); } catch (e) { if (e.status !== 404) throw e; }
+      (scriptApproved(txt) && voiceEmpty(txt) ? ready : other).push({ d, voice: statusLine(txt, "voice") || "-", script: statusLine(txt, "script") || "-" });
+    }
+    $("ghList").innerHTML = ready.length
+      ? `<p class="hint">آماده صدا (script تأیید شده، voice خالی):</p><div class="row">${ready.map(r => `<button data-ep="${escapeHtml(r.d)}">${escapeHtml(r.d)}</button>`).join("")}</div>`
+      : `<p class="hint">هیچ قسمتی آماده صدا نیست (script تأیید شده و voice خالی).</p>`;
+    status("ghStatus", "ok", `${fa(dirs.length)} قسمت خوانده شد؛ ${fa(ready.length)} قسمت آماده صدا.` + (other.length ? `\nبقیه: ${other.map(o => `${o.d} (script: ${o.script.slice(0, 20)} · voice: ${o.voice.slice(0, 30)})`).join("، ")}` : ""));
+  } catch (e) { status("ghStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e)); }
+}
+$("btnGhList").onclick = ghList;
+$("ghList").onclick = (ev) => { const d = ev.target?.dataset?.ep; if (d) ghChoose(d); };
+// the narration of an empty template ("- Script:" with nothing after it) does not count as a text
+const hasNarration = (md, kind) => { try { return structure2(md, kind).parts.some(p => wordsIn(p.paras.flat().join(" ")) > 5); } catch { return false; } };
+function structure2(text, kind) { const k = $("kind").value; $("kind").value = kind; try { return structure(text); } finally { $("kind").value = k; } }
+async function ghLoadTexts() {
+  const get = async (f) => { try { return await ghRaw(`/contents/episodes/${encodeURIComponent(gh.ep)}/script/${f}`); } catch (e) { if (e.status === 404) return ""; throw e; } };
+  gh.long = await get("script.md"); gh.shorts = await get("shorts.md");
+}
+async function ghChoose(d) {
+  if (busy) return status("ghStatus", "warn", "یک کار در حال اجراست؛ بعد از تمام شدنش قسمت را انتخاب کنید.");
+  if (gh.ep !== d) gh.bag.clear();
+  gh.ep = d; store.set("ghEp", d);
+  $("ghPick").hidden = false; $("ghEp").textContent = d;
+  status("ghStatus", "info", `در حال بارگذاری script.md و shorts.md قسمت ${d} ...`);
+  try {
+    await ghLoadTexts();
+    $("episode").value = d; store.set("episode", d); showFolder();
+    const okLong = hasNarration(gh.long, "long"), okShorts = hasNarration(gh.shorts, "shorts");
+    const nShorts = okShorts ? structure2(gh.shorts, "shorts").parts.length : 0;
+    if (okLong) ghPut("long"); else if (okShorts) ghPut("shorts");
+    status("ghStatus", okLong ? "ok" : "warn", `قسمت ${d}: ` + (okLong ? "متن لانگ در بخش ۱ گذاشته شد. «آماده کن» را بزنید." : "script.md متن روایت ندارد.") +
+      (okShorts ? ` shorts.md: ${fa(nShorts)} Short؛ بعد از لانگ «متن Shortها را بگذار» را بزنید.` : " shorts.md متن ندارد.") + "\nنام قسمت هم " + d + " شد.");
+  } catch (e) { status("ghStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e)); }
+}
+function ghPut(kind) {
+  const t = kind === "long" ? gh.long : gh.shorts;
+  if (!t) return status("ghStatus", "warn", "اول قسمت را از فهرست انتخاب کنید.");
+  $("src").value = t; store.set("src", t);   // «Auto detect» tells script.md (long) from shorts.md («## Short» headings)
+  $("episode").value = gh.ep; store.set("episode", gh.ep); showFolder();
+  status("convStatus", "info", `متن ${kind === "long" ? "لانگ (script.md)" : "Shortها (shorts.md)"} قسمت ${gh.ep} از GitHub گذاشته شد. «آماده کن» را بزنید.`);
+}
+$("btnGhLong").onclick = async () => { if (!gh.long) await ghLoadTexts().catch(() => {}); ghPut("long"); };
+$("btnGhShorts").onclick = async () => { if (!gh.shorts) await ghLoadTexts().catch(() => {}); ghPut("shorts"); };
+// keep the made files of the chosen episode (the page clears them when the next job starts)
+function ghKeep() {
+  if (!gh.ep || safeName() !== gh.ep.replace(/[^\w.-]+/g, "_")) return;
+  const parts = check("", $("out").value).parts, made = parts.filter(p => audio[p.name]);
+  if (!made.length) return;
+  if (made.some(p => !/^short/i.test(p.name))) for (const [k, v] of [...gh.bag]) if (v.kind === "long") gh.bag.delete(k);   // a new long set replaces the old one
+  for (const p of made) {
+    const short = /^short/i.test(p.name);
+    gh.bag.set(`${p.name}.wav`, { blob: audio[p.name].blob, kind: short ? "short" : "long", seconds: audio[p.name].seconds, text: p.blocks.map(b => b.text.join(" ")).join(" "), n: Number(p.name.replace(/\D/g, "")) || 0 });
+  }
+}
+// the first sentence, letters and digits only, for comparing a Short with shorts.md
+const firstSentence = (t) => { const s = t.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(); return ((s.match(/^.*?[.!?](?=\s|$)/) || [s])[0]).toLowerCase().replace(/[^a-z0-9]+/g, ""); };
+async function blobB64(blob) { const u = new Uint8Array(await blob.arrayBuffer()); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+const utf8b64 = (t) => { const u = new TextEncoder().encode(t); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+function newStatus(txt, files, today) {
+  const longs = files.filter(f => f.kind === "long").sort((a, b) => a.n - b.n), shorts = files.filter(f => f.kind === "short").sort((a, b) => a.n - b.n);
+  const plannedShorts = hasNarration(gh.shorts, "shorts") ? structure2(gh.shorts, "shorts").parts.length : 0;
+  const voice = `تحویل شد — ${today} — سرعت ${fa(targetWpm())}`;
+  let out = /^voice:.*$/m.test(txt) ? txt.replace(/^voice:.*$/m, "voice: " + voice) : txt.replace(/^(script:.*)$/m, "$1\nvoice: " + voice);
+  const bits = [];
+  if (longs.length) bits.push(`لانگ ${fa(longs.length)} فایل (${longs[0].name} تا ${longs[longs.length - 1].name}، مجموع ${fmt(longs.reduce((s, f) => s + (f.seconds || 0), 0))})`);
+  if (shorts.length) bits.push(`Shortها: ${shorts.map(f => f.name).join("، ")}`);
+  let only = "";
+  if (longs.length && !shorts.length) only = plannedShorts ? `؛ فقط لانگ ساخته شد، Shortها (${fa(plannedShorts)} تا در shorts.md) هنوز ساخته نشده اند` : "؛ فقط لانگ ساخته شد";
+  else if (!longs.length && shorts.length) only = "؛ فقط Shortها ساخته شد، لانگ هنوز ساخته نشده";
+  else if (plannedShorts && shorts.length < plannedShorts) only = `؛ ${fa(plannedShorts - shorts.length)} Short از shorts.md هنوز ساخته نشده`;
+  const note = `- [صدا] ${today}: Voice Studio ${APP_VERSION}، voice/: ${bits.join("؛ ")}${only}. سرعت هدف ${fa(targetWpm())} کلمه در دقیقه.`;
+  if (/^## یادداشت ها\s*$/m.test(out)) out = out.replace(/^-\s*$/m, "").replace(/\s*$/, "\n") + note + "\n";
+  else out = out.replace(/\s*$/, "\n\n## یادداشت ها\n") + note + "\n";
+  return out;
+}
+async function ghSend() {
+  if (busy) return status("ghStatus", "warn", "یک کار در حال اجراست؛ بعد از تمام شدنش «ارسال به GitHub» را بزنید.");
+  if (!gh.ep) return status("ghStatus", "warn", "اول قسمت را از فهرست «آماده صدا» انتخاب کنید.");
+  ghKeep();
+  const files = [...gh.bag].map(([name, v]) => ({ name, ...v }));
+  if (!files.length) return status("ghStatus", "warn", `برای قسمت ${gh.ep} فایلی در این صفحه نیست. اول صدا را بسازید (نام قسمت باید ${gh.ep} باشد). فایل ها فقط تا وقتی صفحه باز است نگه داشته می شوند.`);
+  const btn = $("btnGhSend"); btn.disabled = true;
+  try {
+    // every Short must match shorts.md: its first sentence is compared before anything is sent
+    if (!gh.shorts) await ghLoadTexts();
+    const shortFiles = files.filter(f => f.kind === "short");
+    if (shortFiles.length) {
+      const want = hasNarration(gh.shorts, "shorts") ? new Map(structure2(gh.shorts, "shorts").parts.map(p => [p.name, p.paras.flat().join(" ")])) : new Map();
+      const bad = shortFiles.filter(f => { const w = want.get(f.name.replace(/\.wav$/, "")); return !w || firstSentence(w) !== firstSentence(f.text); });
+      if (bad.length) {
+        return status("ghStatus", "err", "ارسال نشد: جمله اول این Shortها با shorts.md نمی خواند:\n" + bad.map(f => { const w = want.get(f.name.replace(/\.wav$/, "")); return `• ${f.name}: صدا «${f.text.slice(0, 70)}…»، shorts.md «${w ? w.slice(0, 70) + "…" : "این Short در shorts.md نیست"}»`; }).join("\n") + "\nShortها را با «متن Shortها را بگذار» دوباره بسازید.");
+      }
+    }
+    const today = new Date().toLocaleDateString("en-CA"), dir = `episodes/${gh.ep}`;
+    let done = null;
+    for (let round = 1; round <= 2 && !done; round++) {   // someone else pushed meanwhile: read again and try once more
+      status("ghStatus", "info", `در حال ارسال ${fa(files.length)} فایل به GitHub ...`);
+      const ref = await ghJson("/git/ref/heads/main"), base = await ghJson(`/git/commits/${ref.object.sha}`);
+      let st = ""; try { st = await ghRaw(`/contents/${dir}/status.md?ref=${ref.object.sha}`); } catch (e) { if (e.status !== 404) throw e; st = `# ${gh.ep}\nscript: -\nvoice: -\nrender: -\nupload: -\n\n## یادداشت ها\n`; }
+      const tree = [];
+      for (const [i, f] of files.entries()) {
+        status("ghStatus", "info", `در حال فرستادن ${f.name} (${fa(i + 1)} از ${fa(files.length)}) ...`);
+        const b = await ghJson("/git/blobs", { content: await blobB64(f.blob), encoding: "base64" });
+        tree.push({ path: `${dir}/voice/${f.name}`, mode: "100644", type: "blob", sha: b.sha });
+      }
+      const sb = await ghJson("/git/blobs", { content: utf8b64(newStatus(st, files, today)), encoding: "base64" });
+      tree.push({ path: `${dir}/status.md`, mode: "100644", type: "blob", sha: sb.sha });
+      const t = await ghJson("/git/trees", { base_tree: base.tree.sha, tree });
+      const c = await ghJson("/git/commits", { message: `Voice: ${gh.ep} (${files.map(f => f.name).join(", ")})`, tree: t.sha, parents: [ref.object.sha] });
+      try { await ghJson("/git/refs/heads/main", { sha: c.sha }, "PATCH"); done = c; }
+      catch (e) { if (e.status !== 422 || round === 2) throw e; }
+    }
+    status("ghStatus", "ok", `ارسال شد: ${files.map(f => f.name).join("، ")} در ${dir}/voice/ و خط voice در status.md (یک commit: ${done.sha.slice(0, 7)}).`);  } catch (e) { status("ghStatus", "err", "ارسال نشد. " + (e instanceof UserError ? e.message : "خطا: " + (e.message || e))); }
+  finally { btn.disabled = false; }
+}
+$("btnGhSend").onclick = ghSend;
 
 // After a self-update reload, continue the "Prepare" the user had pressed.
 try {

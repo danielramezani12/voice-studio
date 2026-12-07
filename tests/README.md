@@ -8,6 +8,7 @@ node tests/harness_old.mjs index.html tests/fixtures/old_short_a.txt /tmp/out  #
 node tests/harness_busy.mjs index.html tests/fixtures/old_short_a.txt all-busy   # 503 handling; scenarios: ok | all-busy | busy-then-ok | hang-then-ok | no-thinking | daily-both | daily-key1 | minute-then-ok
 node tests/harness_long.mjs index.html tests/fixtures/long_episode.txt   # the main job: whole long episode, per-part retry, auto audio, summary
 node tests/harness_quota.mjs index.html tests/fixtures/long_episode.txt  # go on with Gemini: backup text and TTS models, wait for the quota reset, never offline
+node tests/harness_github.mjs index.html tests/fixtures/long_episode.txt  # section G: fake GitHub API (list, load, one commit, Short check)
 node tests/harness_names.mjs index.html                                         # file names (long-N, next free short-N, long2-N) and the history
 node tests/harness_audio.mjs index.html                                         # pause shortening, speed (time-stretch to 150 wpm), style palette; no GitHub code left
 ```

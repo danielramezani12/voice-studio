@@ -80,7 +80,7 @@ ok(/rise and fall/.test(api.PROMPT) && /Alternate/.test(api.PROMPT) && P.every(s
 ok(api.upgradeStyles("# style: calm narrator, quietly tense\nText.") === "# style: engaged narrator, steady pace, quietly tense\nText.", "old palette styles upgraded");
 ok(api.upgradeStyles("# style: calm documentary narrator, slow unhurried pace\nText.") === "# style: engaged documentary narrator, steady pace, lightly energetic\nText.", "calm/slow palette (before 2026-12-02) upgraded to the more energetic one");
 ok(api.STYLE_PALETTE.every(st => /steady pace/.test(st) && !/slow/.test(st)) && /lightly energetic/.test(api.STYLE_PALETTE[0]), "palette: steady pace (not slow), a little energy");
-ok(!/api\.github\.com|id="gh|\bloadHistory\b/.test(html), "no GitHub History code left in the page");
+ok(!/\bloadHistory\b|id="ghHist/.test(html), "no old GitHub History code left in the page (the 2026-12-07i GitHub section is for blast-radius-scripts)");
 ok(fetched.length === 0, "no network calls");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exitCode = fails ? 1 : 0;
