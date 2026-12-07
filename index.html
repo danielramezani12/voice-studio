@@ -139,7 +139,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
     </div>
     <label class="check" for="fullStory"><input type="checkbox" id="fullStory" checked> به آخر هر Short جمله <span class="ltr">"The full story is on the channel."</span> اضافه شود (اگر نداشته باشد)</label>
     <label class="check" for="autoAudio"><input type="checkbox" id="autoAudio" checked> بعد از آماده شدن styleها، صدای همه بخش ها هم خودکار ساخته و در پوشه ذخیره شود (کل کار با یک دکمه)</label>
-      <label class="check" for="alwaysAudio"><input type="checkbox" id="alwaysAudio" checked> صدا در هر حال ساخته شود: اگر Gemini style نداد، style بدون اینترنت؛ اگر سقف مدل صدا پر بود، مدل صدای دیگر (همان Enceladus)؛ اگر همه پر بودند، صبر تا باز شدن سقف و ادامه خودکار</label>
+      <label class="check" for="alwaysAudio"><input type="checkbox" id="alwaysAudio" checked> اگر سقف روزانه پر شد، کار با Gemini ادامه پیدا کند (هرگز بدون اینترنت): style با مدل متنی دیگر Gemini، صدا با مدل صدای دیگر (همان Enceladus)، و اگر همه پر بودند، صبر تا باز شدن سقف و ادامه خودکار</label>
     <div class="row">
       <button class="primary" id="btnConvert">آماده کن (استایل و تکست)</button>
       <button id="btnOffline">بدون اینترنت آماده کن</button>
@@ -217,7 +217,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-07f";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-07h";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -763,6 +763,7 @@ function parseTts(text) {
   const parts = []; let cur = null, blk = null; const errs = [];
   text.split("\n").forEach((raw, i) => {
     const line = raw.trim();
+    if (cur && /^\/\/\s*STYLE MODEL/i.test(line)) { cur.styleModel = line.replace(/^\/\/\s*STYLE MODEL:?\s*/i, ""); return; }
     if (cur && /^\/\/\s*OFFLINE STYLE/i.test(line)) { cur.offline = line.replace(/^\/\/\s*OFFLINE STYLE:?\s*/i, "") || "offline"; return; }
     if (cur && /^\/\/\s*NOT READY/i.test(line)) { cur.pending = line.replace(/^\/\/\s*NOT READY:?\s*/i, "") || "not ready"; return; }
     if (!line || line.startsWith("//")) return;
@@ -880,12 +881,15 @@ async function stylePart(sk, i, n, prevStyle, isShort) {
   const head = `بخش ${fa(i)} از ${fa(n)} (${name})`;
   const ui = { target: "convStatus", label: `${head}: در حال نوشتن style`, stat: {}, limit: LIMIT.text };
   const t = Date.now();
+  let usedModel = "";
   const ask = async () => {
-    const model = $("textModel").value.trim();
-    const r = await gemini(model, { contents: [{ role: "user", parts: [{ text: PROMPT.replace("{context}", context).replace("{script}", sk) }] }], generationConfig: { temperature: 0.2, ...thinkingConfig(model) } }, ui);
+    const { r, model } = await withBackups($("textModel").value.trim(), "text", (m) => ({ contents: [{ role: "user", parts: [{ text: PROMPT.replace("{context}", context).replace("{script}", sk) }] }], generationConfig: { temperature: 0.2, ...thinkingConfig(m) } }), ui);
+    usedModel = model;
     const txt = (r.candidates || []).flatMap(c => (c.content?.parts || []).filter(p => !p.thought).map(p => p.text || "")).join("");
     return txt.trim().replace(/^```[a-z]*\s*\n/i, "").replace(/\n```\s*$/, "").trim();
   };
+  // a part styled by a backup text model is marked (summary shows it); the line is a comment, never read aloud
+  const mark = (chunk) => { if (!usedModel || usedModel === $("textModel").value.trim()) return chunk; const [h, ...r] = chunk.split("\n"); return `${h}\n// STYLE MODEL: ${usedModel}\n${r.join("\n")}`; };
   try {
     let out = await ask(), errs = check(sk, out).errors;
     if (errs.length) {
@@ -894,23 +898,20 @@ async function stylePart(sk, i, n, prevStyle, isShort) {
       catch (e) { if (e.fatal) throw e; }
     }
     if (errs.length) return { ok: false, why: "جواب Gemini دو بار قوانین را رعایت نکرد: " + errs[0].split("\n")[0] };
-    return { ok: true, out: splitParts(out).get(name) || out };
+    return { ok: true, out: mark(splitParts(out).get(name) || out) };
   } finally { (timing[name] ||= {}).style = { sec: (Date.now() - t) / 1000, tries: ui.stat.tries, wait: ui.stat.wait }; }
 }
 // Style the parts in `todo` (in order), updating `chunks` and the script box after each part.
 // feed (optional): each part is handed to the audio job as soon as its styles are ready, so audio is made
 // while the next parts are still being styled (the two steps overlap instead of running one after the other).
 async function styleParts(names, todo, chunks, kind, skMap, feed) {
-  const failed = []; let netFails = 0, quotaOut = "";
-  // 2026-12-07c: the audio is always made. A part Gemini cannot style (quota full, busy, rules broken twice) gets the
-  // offline styles, marked "// OFFLINE STYLE" (summary shows it). Once the daily quota of every key is full, the rest go offline at once.
-  const offline = (sk, why) => { const c = splitParts(offlineStyles(sk)).values().next().value || sk; const [h, ...r] = c.split("\n"); return `${h}\n// OFFLINE STYLE: ${why.replace(/\s+/g, " ").slice(0, 120)}\n${r.join("\n")}`; };
-  const fallback = $("alwaysAudio").checked;
+  const failed = []; let netFails = 0;
+  // 2026-12-07h: styles come only from Gemini (backup text models and the wait for the quota reset are in withBackups).
+  // The offline styles of 07c were weak: a part Gemini cannot style is marked NOT READY, as before.
   for (const [k, name] of todo.entries()) {
-    const sk = skMap?.get(name) || chunks.get(name).replace(NOT_READY, "").replace(/^#\s*style:.*\n?/gim, "");
+    const sk = skMap?.get(name) || chunks.get(name).replace(NOT_READY, "").replace(/^\/\/\s*(OFFLINE STYLE|STYLE MODEL).*\n?/gim, "").replace(/^#\s*style:.*\n?/gim, "");
     let ok = false;
     if (netFails >= 2) { chunks.set(name, pendingChunk(sk, "اتصال به گوگل قطع بود")); failed.push(name); }
-    else if (quotaOut) { chunks.set(name, offline(sk, quotaOut)); ok = true; }
     else {
       const prevName = names[names.indexOf(name) - 1];
       const prev = prevName && !/NOT READY/i.test(chunks.get(prevName)) ? lastStyle(chunks.get(prevName)) : "";
@@ -918,16 +919,11 @@ async function styleParts(names, todo, chunks, kind, skMap, feed) {
       try {
         const r = await stylePart(sk, names.indexOf(name) + 1, names.length, prev, kind === "shorts");
         if (r.ok) { chunks.set(name, r.out); netFails = 0; ok = true; }
-        else if (fallback) { chunks.set(name, offline(sk, r.why)); netFails = 0; ok = true; }
         else { chunks.set(name, pendingChunk(sk, r.why)); failed.push(name); }
       } catch (e) {
-        if (e.daily && fallback) { quotaOut = "سقف روزانه مدل متنی در همه کلیدها پر بود"; chunks.set(name, offline(sk, quotaOut)); ok = true; }
-        else {
         if (e.fatal || !(e instanceof UserError)) throw e;
         netFails = e.network ? netFails + 1 : 0;
-        if (fallback && !e.network) { chunks.set(name, offline(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); ok = true; }
-        else { chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name); }
-        }
+        chunks.set(name, pendingChunk(sk, "Gemini جواب نداد: " + e.message.split("\n")[0])); failed.push(name);
       }
     }
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
@@ -1066,7 +1062,7 @@ function askNameAndFolder() {
     store.set("jobSrc", fp);
     return true;
   }
-  const name = ($("episode").value || "").trim(), folder = folderLabel();
+  const name = ($("episode").value || "").trim(), folder = folderLabel(structure($("src").value).kind === "shorts");
   if (!name && !folder) return true;
   const ok = confirm(`متن تازه است. این دو از کار قبلی مانده اند:\n\nنام قسمت: ${name || "(خالی)"}\nپوشه: ${folder || "(انتخاب نشده)"}\n\nبرای همین متن درست اند؟\nOK = ادامه · Cancel = اول نام یا پوشه را عوض می کنم`);
   if (!ok) { status("convStatus", "warn", "کار شروع نشد. نام قسمت را عوض کنید و اگر لازم است با «انتخاب پوشه برای ذخیره مستقیم» (بخش ۳) پوشه درست را انتخاب کنید، بعد دوباره «آماده کن» را بزنید."); try { $("episode").focus(); $("episode").select(); } catch {} return false; }
@@ -1115,20 +1111,26 @@ const idb = {
 /* 2026-12-06b: one folder per episode. The chosen folder is the main folder; with «زیرپوشه جدا» (default on)
    every file goes into a subfolder named after the episode ("Blast Radius/04-nokia"), created when needed,
    so episodes never mix. Without an episode name the files go into the main folder itself. */
+/* 2026-12-07g (user's request): Shorts go into their own "shorts" folder inside the episode folder
+   ("Blast Radius/04-nokia/shorts/04-nokia-short-1.wav"), so they never mix with the long video's files. */
+const SHORTS_DIR = "shorts";
 const subOn = () => !!$("subFolder").checked && !!safeName();
-const folderLabel = () => dirHandle ? dirHandle.name + (subOn() ? " / " + safeName() : "") : "";
-let outCache = { root: null, name: "", h: null };
-async function outDir() {
-  if (!dirHandle || !subOn()) return dirHandle;
-  const name = safeName();
-  if (outCache.root === dirHandle && outCache.name === name) return outCache.h;
-  const h = await dirHandle.getDirectoryHandle(name, { create: true });
-  outCache = { root: dirHandle, name, h };
-  return h;
+const isShortName = (x) => /^short\d+$/i.test(x) || /(^|-)short-\d+\.wav$/i.test(x);   // a part name or a file name
+const isShortJob = () => { const ps = check("", $("out").value).parts; return !!ps.length && ps.every(p => /^short/i.test(p.name)); };
+const folderLabel = (sh = isShortJob()) => dirHandle ? dirHandle.name + (subOn() ? " / " + safeName() : "") + (sh ? " / " + SHORTS_DIR : "") : "";
+let outCache = {};
+async function outDir(sh = false) {
+  if (!dirHandle) return dirHandle;
+  const name = subOn() ? safeName() : "", id = name + "|" + (sh ? 1 : 0);
+  if (outCache.root === dirHandle && outCache[id]) return outCache[id];
+  if (outCache.root !== dirHandle) outCache = { root: dirHandle };
+  let h = name ? await dirHandle.getDirectoryHandle(name, { create: true }) : dirHandle;
+  if (sh) h = await h.getDirectoryHandle(SHORTS_DIR, { create: true });
+  return (outCache[id] = h);
 }
 function showFolder(note) {
-  $("folderName").textContent = dirHandle ? `پوشه: ${folderLabel()}${note || ""}` : "";
-  if (window.showDirectoryPicker) $("folderHint").textContent = dirHandle ? `ذخیره در پوشه «${folderLabel()}»` : "پوشه ذخیره انتخاب نشده؛ با زدن «آماده کن» پنجره انتخاب پوشه باز می شود.";
+  $("folderName").textContent = dirHandle ? `پوشه: ${folderLabel(false)} · Shortها: ${folderLabel(true)}${note || ""}` : "";
+  if (window.showDirectoryPicker) $("folderHint").textContent = dirHandle ? `ذخیره در پوشه «${folderLabel(false)}» (Shortها در «${folderLabel(true)}»)` : "پوشه ذخیره انتخاب نشده؛ با زدن «آماده کن» پنجره انتخاب پوشه باز می شود.";
 }
 // Save every file on the page into the folder (asks for the folder if needed). For files made while no
 // folder was chosen, or after a permission was refused.
@@ -1136,7 +1138,7 @@ async function saveAll() {
   if (!(await ensureFolder(true))) return status("audioStatus", "warn", "پوشه ای انتخاب نشد؛ فایل ها ذخیره نشدند.");
   const names = Object.keys(audio).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   let n = 0;
-  for (const k of names) { try { const fh = await (await outDir()).getFileHandle(await assignName(k), { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
+  for (const k of names) { try { const fn = await assignName(k), fh = await (await outDir(isShortName(fn))).getFileHandle(fn, { create: true }); const ws = await fh.createWritable(); await ws.write(audio[k].blob); await ws.close(); n++; } catch (e) { status("audioStatus", "err", `ذخیره ${k}.wav نشد: ${e.message}`); return; } }
   status("audioStatus", "ok", `${fa(n)} فایل در پوشه «${folderLabel()}» ذخیره شد: ${names.map(fileOf).join("، ")}`); histFiles();
 }
 async function folderReady() { try { return !!dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) === "granted"; } catch { return false; } }
@@ -1193,6 +1195,7 @@ function partReport(p, a) {
   if (i.capped) { up("warn"); msgs.push(`سرعت به سقف کند کردن رسید (×${fa(MAX_STRETCH)})`); }
   if (a.odd) { up("warn"); msgs.push("سرعت خام غیرعادی بود؛ احتمالا متن ناقص یا تکراری خوانده شده. گوش کنید"); }
   if (a.regenerated) msgs.push("یک بار خودکار دوباره ساخته شد");
+  if (p.styleModel) msgs.push(`style با مدل پشتیبان ${p.styleModel} (سقف مدل متنی اصلی پر بود)`);
   if (p.offline) { up("warn"); msgs.push("style بدون اینترنت (Gemini style نداد: " + p.offline + ")"); }
   if (a.model && a.model !== $("ttsModel").value.trim()) { up("warn"); msgs.push(`با مدل پشتیبان ${a.model} ساخته شد (سقف مدل اصلی پر بود). گوش کنید صدا با بقیه یکی باشد`); }
   const exp = partWords(p) / wpmEst(p.name) * 60;
@@ -1263,30 +1266,40 @@ async function makeOnePart(p, head) {
 /* 2026-12-07c: audio no matter what. The main TTS model first; when its daily quota is full on every key, the other
    TTS models of this account (same voice, Enceladus; each model has its own quota); when all are full, wait for the
    quota reset (midnight in California) with a countdown and go on by itself. Busy servers keep the usual 5 attempts. */
-let ttsAlts = null;
-async function altTtsModels(main) {
-  if (ttsAlts) return ttsAlts.filter(m => m !== main);
-  ttsAlts = [];
+/* 2026-12-07h (user: offline styles are weak, only Gemini with the keys): the same for styles. When the text
+   model's daily quota is full on every key, another Gemini text model of the account writes the styles (each model
+   has its own quota); when all are full, wait for the reset. Nothing is ever styled offline automatically. */
+let modelList = null;
+async function listModels() {
+  if (modelList) return modelList;
+  modelList = [];
   for (const k of apiKeys()) {
     try {
       const res = await fetch(API.replace(/\/models\/$/, "/models?pageSize=200"), { headers: { "x-goog-api-key": k } });
       if (!res.ok) continue;
-      const list = (JSON.parse(await res.text()).models || []).filter(m => /tts/i.test(m.name || "") && (m.supportedGenerationMethods || ["generateContent"]).includes("generateContent")).map(m => m.name.replace(/^models\//, ""));
-      ttsAlts = list.sort((a, b) => (/flash/i.test(b) - /flash/i.test(a)) || b.localeCompare(a));   // flash first, newest name first
+      modelList = (JSON.parse(await res.text()).models || []).filter(m => (m.supportedGenerationMethods || ["generateContent"]).includes("generateContent")).map(m => (m.name || "").replace(/^models\//, ""));
       break;
     } catch {}
   }
-  return ttsAlts.filter(m => m !== main);
+  return modelList;
 }
-async function ttsCall(body, ui) {
-  const main = $("ttsModel").value.trim();
+const byPref = (a, b) => (/flash/i.test(b) - /flash/i.test(a)) || (/lite/i.test(a) - /lite/i.test(b)) || b.localeCompare(a, undefined, { numeric: true });   // flash first, lite last, newest first
+async function altModels(main, kind) {
+  const all = await listModels();
+  const ok = kind === "tts" ? (m) => /tts/i.test(m)
+    : (m) => /^gemini-/i.test(m) && !/tts|embed|image|imagen|live|audio|aqa|veo|vision|native|robotics|computer|learnlm|gemma/i.test(m);
+  return all.filter(m => m !== main && ok(m)).sort(byPref);
+}
+// One request with backup models: main model first; when its daily quota is full on every key, the backups; when
+// every model is full, wait for the reset and try again (at most twice). Returns { r, model }.
+async function withBackups(main, kind, makeBody, ui) {
   for (let round = 0; ; round++) {
     const models = [main];   // the backup models are looked up only once the main one is full
     let lastDaily = null;
     for (let i = 0; i < models.length; i++) {
-      const m = models[i], addAlts = async () => { if (i === 0 && $("alwaysAudio").checked) models.push(...(await altTtsModels(main))); };
+      const m = models[i], addAlts = async () => { if (i === 0 && $("alwaysAudio").checked) models.push(...(await altModels(main, kind))); };
       if (apiKeys().every(k => isDayFull(k, m))) { await addAlts(); continue; }
-      try { return { r: await gemini(m, JSON.parse(JSON.stringify(body)), ui), model: m }; }
+      try { return { r: await gemini(m, makeBody(m), ui), model: m }; }
       catch (e) {
         if (e.daily) { lastDaily = e; await addAlts(); continue; }
         if (m !== main && (e.status === 400 || e.status === 404)) continue;   // a backup model that does not take this request
@@ -1294,13 +1307,14 @@ async function ttsCall(body, ui) {
       }
     }
     if (!$("alwaysAudio").checked || round >= 2) throw lastDaily || dailyError(main, apiKeys().length, "");
-    await waitForReset(ui);
+    await waitForReset(ui, kind);
   }
 }
-async function waitForReset(ui) {
+const ttsCall = (body, ui) => withBackups($("ttsModel").value.trim(), "tts", () => JSON.parse(JSON.stringify(body)), ui);
+async function waitForReset(ui, kind = "tts") {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hourCycle: "h23", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date()).map(x => [x.type, Number(x.value)]));
   const until = Date.now() + ((24 - p.hour) * 3600 - p.minute * 60 - p.second + 120) * 1000, at = quotaResetText();
-  const show = () => status(ui.target || "audioStatus", "warn", `${ui.label || ""}\nسقف روزانه همه مدل های صدا در همه کلیدها پر است. برنامه خودش صبر می کند و ساعت ${at} ادامه می دهد (${fa(fmt(Math.max(0, (until - Date.now()) / 1000)))} مانده).\nصفحه را باز بگذارید و کامپیوتر را به خواب نبرید. برای ادامه زودتر، کلید یک حساب Google دیگر را در بخش ۰ بگذارید.`);
+  const show = () => status(ui.target || "audioStatus", "warn", `${ui.label || ""}\nسقف روزانه همه مدل های ${kind === "tts" ? "صدا" : "متنی (style)"} در همه کلیدها پر است. برنامه خودش صبر می کند و ساعت ${at} ادامه می دهد (${fa(fmt(Math.max(0, (until - Date.now()) / 1000)))} مانده).\nصفحه را باز بگذارید و کامپیوتر را به خواب نبرید. برای ادامه زودتر، کلید یک حساب Google دیگر را در بخش ۰ بگذارید.`);
   // counted down by the sleeps as well as the clock (whichever ends first), so a late timer never waits past the reset
   for (let left = until - Date.now(); left > 0 && Date.now() < until; left -= 30000) {
     show(); await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
@@ -1551,7 +1565,7 @@ async function wavSeconds(blob) {
 async function sha256(blob) { const d = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()); return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join(""); }
 async function saveFile(name, blob, interactive) {
   if (dirHandle) {
-    try { const fh = await (await outDir()).getFileHandle(name, { create: true }); const ws = await fh.createWritable(); await ws.write(blob); await ws.close(); if (interactive) status("audioStatus", "ok", `${name} در پوشه «${folderLabel()}» ذخیره شد.`); return; }
+    try { const sh = isShortName(name), fh = await (await outDir(sh)).getFileHandle(name, { create: true }); const ws = await fh.createWritable(); await ws.write(blob); await ws.close(); if (interactive) status("audioStatus", "ok", `${name} در پوشه «${folderLabel(sh)}» ذخیره شد.`); return; }
     catch (e) { status("audioStatus", "warn", "ذخیره در پوشه نشد، دانلود می شود: " + e.message); }
   }
   download(blob, name);
@@ -1570,7 +1584,7 @@ const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function assignName(name) {
   if (fileNames[name]) return fileNames[name];
   const pre = namePrefix();
-  const inFolder = async () => { const ks = []; if (await folderReady()) { try { for await (const k of (await outDir()).keys()) ks.push(k); } catch {} } return ks; };
+  const inFolder = async () => { const ks = []; if (await folderReady()) { try { for await (const k of (await outDir(false)).keys()) ks.push(k); } catch {} } return ks; };
   if (!/^short/i.test(name)) {
     // a long video: long-1, long-2 ...; if the folder already holds another long video's files, long2-1, long2-2 ...
     if (!longBase) {
@@ -1583,7 +1597,7 @@ async function assignName(name) {
   let max = store.get(key, 0);
   if (await folderReady()) {
     max = 0;
-    try { for await (const k of (await outDir()).keys()) { const m = k.match(re); if (m) max = Math.max(max, Number(m[1])); } } catch { max = store.get(key, 0); }
+    try { for await (const k of (await outDir(true)).keys()) { const m = k.match(re); if (m) max = Math.max(max, Number(m[1])); } } catch { max = store.get(key, 0); }
   }
   for (const n of Object.values(fileNames)) { const m = n.match(re); if (m) max = Math.max(max, Number(m[1])); }
   store.set(key, max + 1);

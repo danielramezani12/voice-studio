@@ -34,15 +34,15 @@ const fakeFetch = async (url, opt = {}) => {
   }
   return { ok: true, status: 200, text: async () => JSON.stringify(obj) };
 };
-// a folder that already holds two Shorts and part 1 of an earlier long video
-const folder = { "short-1.wav": "old", "short-2.wav": "old", "long-1.wav": "old" };
-const mkDir = (name, files) => ({ name, files, queryPermission: async () => "granted", requestPermission: async () => "granted",
+// a folder that already holds part 1 of an earlier long video, and two Shorts in its "shorts" folder
+// (2026-12-07g: Shorts go into a "shorts" folder inside the episode folder, or inside the chosen folder without one)
+const folder = { "long-1.wav": "old" }, shortsF = { "short-1.wav": "old", "short-2.wav": "old" };
+const mkDir = (name, files, subs = {}) => ({ name, files, subs, queryPermission: async () => "granted", requestPermission: async () => "granted",
+  async getDirectoryHandle(n, o) { if (!subs[n] && o?.create) subs[n] = mkDir(n, {}); return subs[n]; },
   async *keys() { for (const k of Object.keys(files)) yield k; },
   async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { files[n] = b; }, close: async () => {} }) }; } });
-const subs = {};
-const dir = { name: "03", async getDirectoryHandle(n, o) { if (!subs[n] && o?.create) subs[n] = mkDir(n, {}); return subs[n]; }, queryPermission: async () => "granted", requestPermission: async () => "granted",
-  async *keys() { for (const k of Object.keys(folder)) yield k; },
-  async getFileHandle(n) { return { createWritable: async () => ({ write: async (b) => { folder[n] = b; }, close: async () => {} }) }; } };
+const subs = { shorts: mkDir("shorts", shortsF) };
+const dir = mkDir("03", folder, subs);
 const mem = {}; const asked = []; let answer = true;
 const ctx = { console, atob, btoa, Blob, URL, crypto, TextEncoder, fetch: fakeFetch, setTimeout: (f) => { f(); return 0; }, setInterval: () => 1, clearInterval() {},
   document: { getElementById: el, createElement: () => mk("t" + Math.random()), body: { appendChild() {} } },
@@ -58,23 +58,23 @@ el("subFolder").checked = false; el("key").value = "FAKE"; el("kind").value = "a
 el("textModel").value = "gemini-3.8-flash"; el("ttsModel").value = "gemini-3.8-flash-tts";
 el("fixSpeed").checked = true; el("targetWpm").value = "150"; el("trimPauses").checked = true; el("maxPause").value = "0.8"; el("cleanEdges").checked = true;
 const short = "Everyone saw the price go up. Nobody saw the plan behind it. By spring, the stores were half empty, and the people who stayed home never came back.";
-const saved = () => Object.keys(folder).filter(k => folder[k] !== "old").sort();
+const saved = () => [...Object.keys(folder).filter(k => folder[k] !== "old"), ...Object.keys(shortsF).filter(k => shortsF[k] !== "old").map(k => "shorts/" + k)].sort();
 
 set(short); await api.run(true);
 ok(/^=== short1$/m.test(el("out").value), "plain text of one short part is a Short (=== short1), not part 1 of a long video");
-ok(folder["short-3.wav"] && folder["short-3.wav"] !== "old" && folder["short-1.wav"] === "old" && folder["short-2.wav"] === "old" && folder["long-1.wav"] === "old",
-  `first Short saved as short-3.wav; earlier short-1, short-2 and long-1 untouched (saved: ${saved().join(" ")})`);
+ok(shortsF["short-3.wav"] && shortsF["short-3.wav"] !== "old" && shortsF["short-1.wav"] === "old" && shortsF["short-2.wav"] === "old" && folder["long-1.wav"] === "old" && !Object.keys(folder).some(k => /short/.test(k)),
+  `first Short saved as shorts/short-3.wav; earlier short-1, short-2 and long-1 untouched, no Short in the main folder (saved: ${saved().join(" ")})`);
 set(short.replace("spring", "summer")); await api.run(true);
-ok(folder["short-4.wav"] && folder["short-3.wav"] !== "old", `next Short saved as short-4.wav (saved: ${saved().join(" ")})`);
+ok(shortsF["short-4.wav"] && shortsF["short-3.wav"] !== "old", `next Short saved as short-4.wav (saved: ${saved().join(" ")})`);
 set(short, "ep3"); await api.run(true);
-ok(folder["ep3-short-1.wav"], "with an episode name: ep3-short-1.wav");
+ok(shortsF["ep3-short-1.wav"], "with an episode name: ep3-short-1.wav");
 const long = fs.readFileSync(new URL("./fixtures/long_episode.txt", import.meta.url), "utf8");
 set(long); await api.run(true);
 const longs = saved().filter(k => /^long2-\d+\.wav$/.test(k));
-ok(longs.length >= 7 && folder["long-1.wav"] === "old" && folder["short-3.wav"] !== "old" && folder["short-4.wav"], `long parts saved as long2-1 .. long2-${longs.length} (the folder already had long-1.wav, kept); the Shorts are still there`);
+ok(longs.length >= 7 && folder["long-1.wav"] === "old" && shortsF["short-3.wav"] !== "old" && shortsF["short-4.wav"], `long parts saved as long2-1 .. long2-${longs.length} in the main folder (the folder already had long-1.wav, kept); the Shorts are still in shorts/`);
 const h = api.histList();
 ok(h.length === 4 && h[0].kind === "long" && h[3].kind === "shorts", `history keeps every job, newest first (${h.length} entries)`);
-ok(h[3].files.join() === "short-3.wav" && h[2].files.join() === "short-4.wav" && h[0].files.length === longs.length && h[0].folder === "03", "history lists the saved file names and the folder");
+ok(h[3].files.join() === "short-3.wav" && h[2].files.join() === "short-4.wav" && h[0].files.length === longs.length && h[0].folder === "03" && h[3].folder === "03 / shorts", "history lists the saved file names and the folder (Shorts: «03 / shorts»)");
 ok(h.every(e => e.at && e.src && e.out.includes("# style:") && e.sec >= 0), "each entry has date/time, the pasted text and the finished script");
 ok(/آخرین/.test(el("history").innerHTML) && (el("history").innerHTML.match(/class="hist/g) || []).length === 4, "history list on the page, the newest marked «آخرین»");
 // delete one entry: only that one goes
@@ -86,12 +86,13 @@ ok(el("src").value === short && /=== short1/.test(el("out").value), "«باز ک
 // 2026-12-06b: one subfolder per episode inside the chosen main folder
 el("subFolder").checked = true;
 set("Somewhere in the world, a phone rings. It is two thousand seven, and nobody wants to say the sentence.", "04-nokia"); await api.run(true);
-ok(subs["04-nokia"] && Object.keys(subs["04-nokia"].files).join() === "04-nokia-short-1.wav" && !Object.keys(folder).some(k => /nokia/.test(k)), `subfolder «03 / 04-nokia» created; the file went there, not into the main folder (${Object.keys(subs["04-nokia"]?.files || {}).join()})`);
-ok(api.histList()[0].folder === "03 / 04-nokia", "history shows main folder / subfolder");
+const nokiaShorts = () => subs["04-nokia"]?.subs.shorts?.files || {};
+ok(subs["04-nokia"] && Object.keys(nokiaShorts()).join() === "04-nokia-short-1.wav" && !Object.keys(subs["04-nokia"].files).length && !Object.keys(folder).some(k => /nokia/.test(k)), `Short in «03 / 04-nokia / shorts», not next to the long files or in the main folder (${Object.keys(nokiaShorts()).join()})`);
+ok(api.histList()[0].folder === "03 / 04-nokia / shorts", "history shows main folder / episode / shorts");
 // 2026-12-06b: two keys; a 429 on the first moves to the second at once, and later requests stay on it
 keysSeen.length = 0; el("key").value = "FULL"; el("key2").value = "SECOND";
 set("Another short story about a company that waited too long. The reports said everything was fine.", "04-nokia"); await api.run(true);
-ok(keysSeen[0] === "FULL" && keysSeen[1] === "SECOND" && keysSeen.slice(1).every(k => k === "SECOND") && Object.keys(subs["04-nokia"].files).length === 2, `429 on key 1 -> key 2 at once, the job finished (keys: ${[...new Set(keysSeen)].join(" -> ")}, ${keysSeen.length} requests)`);
+ok(keysSeen[0] === "FULL" && keysSeen[1] === "SECOND" && keysSeen.slice(1).every(k => k === "SECOND") && Object.keys(nokiaShorts()).length === 2, `429 on key 1 -> key 2 at once, the job finished (keys: ${[...new Set(keysSeen)].join(" -> ")}, ${keysSeen.length} requests)`);
 keysSeen.length = 0; el("key2").value = "";
 set("A third short, with only the full key left. It cannot finish.", "04-nokia"); await api.run(true);
 ok(keysSeen.length >= 5 && keysSeen.every(k => k === "FULL"), `one key only: 429 is retried on the same key as before (${keysSeen.length} requests)`);
