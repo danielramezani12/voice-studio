@@ -1,0 +1,137 @@
+// Voice Studio without a browser: the same page script (index.html), the same Gemini calls, styles,
+// speed adjustment and checks, driven from Node. Used by the Blast Radius GitHub Action (voice.yml).
+//
+//   GEMINI_API_KEY=... node headless/run.mjs --long script.md [--shorts shorts.md] --out voice/ \
+//       --episode 05-slug [--target 175] [--fake]
+//
+// Writes 1.wav, 2.wav ... for the long video and short1.wav ... for the Shorts into --out, and a
+// voice-report.json next to them. Exit code 1 when any part could not be made.
+// --fake uses a built-in fake Gemini (tone bursts), for tests without a key or network.
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
+  if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1] && !all[i + 1].startsWith("--") ? all[i + 1] : true]);
+  return acc;
+}, []));
+const here = path.dirname(fileURLToPath(import.meta.url));
+const htmlPath = args.html || path.join(here, "..", "index.html");
+const outDir = args.out || "voice";
+const target = String(args.target || 175);
+const FAKE = !!args.fake;
+const key = process.env.GEMINI_API_KEY || (FAKE ? "FAKE" : "");
+if (!key) { console.error("GEMINI_API_KEY is not set"); process.exit(2); }
+if (!args.long && !args.shorts) { console.error("give --long and/or --shorts"); process.exit(2); }
+
+const html = fs.readFileSync(htmlPath, "utf8");
+const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+
+// ---- a small fake DOM: every element the page asks for exists and keeps its value
+const els = {};
+const log = (id, v) => { if (v && (id === "convStatus" || id === "audioStatus" || id === "ghStatus")) console.log(`[${id}] ${String(v).replace(/\n/g, " | ")}`); };
+const mk = (id) => {
+  const o = { id, value: "", checked: false, hidden: false, disabled: false, className: "", dataset: {}, style: {}, children: [], _html: "", _text: "",
+    appendChild(c) { this.children.push(c); return c; }, querySelector() { return this._q ??= mk(id + "_q"); }, querySelectorAll() { return []; },
+    select() {}, addEventListener() {}, removeEventListener() {}, remove() {}, click() {}, focus() {}, setAttribute() {}, scrollIntoView() {} };
+  Object.defineProperty(o, "innerHTML", { get() { return this._html; }, set(v) { this._html = v; this.children = []; this._q = undefined; } });
+  Object.defineProperty(o, "textContent", { get() { return this._text; }, set(v) { if (v !== this._text) log(id, v); this._text = v; } });
+  return o;
+};
+const el = (id) => els[id] ??= mk(id);
+const memory = () => { const m = new Map(); return { getItem: (k) => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+
+// ---- optional fake Gemini
+function tonePcm(words) {
+  const rate = 24000, secs = words / 200 * 60, pauses = Math.floor(words / 12);
+  const total = Math.round((0.7 + secs + pauses * 0.6 + 1.2) * rate), x = new Int16Array(total);
+  let o = Math.round(0.7 * rate); const chunk = secs / (pauses + 1);
+  for (let k = 0; k <= pauses; k++) {
+    const n = Math.round(chunk * rate);
+    for (let i = 0; i < n; i++) x[o + i] = Math.round(9000 * Math.sin(i * 0.06) * (0.6 + 0.4 * Math.sin(i * 0.0011)));
+    o += n + Math.round(0.6 * rate);
+  }
+  return Buffer.from(x.buffer).toString("base64");
+}
+const json = (obj) => ({ ok: true, status: 200, json: async () => obj, text: async () => JSON.stringify(obj) });
+async function fakeFetch(url, opt = {}) {
+  const model = (url.match(/models\/([^:?]+):/) || [])[1] || "";
+  if (!opt.body) return json({ models: [{ name: "models/gemini-3.8-flash" }, { name: "models/gemini-3.8-flash-tts" }] });
+  const body = JSON.parse(opt.body);
+  if (/tts/.test(model)) {
+    const txt = body.contents[0].parts.map(p => p.text).join(" ");
+    return json({ candidates: [{ content: { parts: [{ inlineData: { data: tonePcm(ctx.__api.wordsIn(txt)) } }] } }] });
+  }
+  const prompt = body.contents[0].parts[0].text;
+  const sk = prompt.split("<<<\n")[1].split("\n>>>")[0];
+  const lines = sk.split("\n"), out = [lines[0], "# style: engaged documentary narrator, steady pace, lightly energetic"];
+  for (const l of lines.slice(1)) if (l.trim()) out.push(l);
+  return json({ candidates: [{ content: { parts: [{ text: out.join("\n") }] } }] });
+}
+
+const ctx = {
+  console, atob, btoa, Blob, URL, crypto, TextEncoder, TextDecoder, AbortController, AbortSignal, Headers, Request, Response, FormData,
+  performance, structuredClone, queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval,
+  fetch: FAKE ? fakeFetch : (...a) => fetch(...a),
+  document: { getElementById: el, createElement: () => mk("t" + Math.random()), body: { appendChild() {} }, addEventListener() {}, visibilityState: "visible" },
+  localStorage: memory(), sessionStorage: memory(),
+  navigator: { onLine: true }, window: { addEventListener() {} }, location: { protocol: "https:", pathname: "/", reload() {} },
+  addEventListener() {}, alert() {}, confirm: () => true,
+};
+vm.createContext(ctx);
+vm.runInContext(code + "\n;globalThis.__api = { run, retryStyles, makeAudio, check, wordsIn, audio, audioFail };", ctx);
+const api = ctx.__api;
+
+el("key").value = key; el("key2").value = process.env.GEMINI_API_KEY_2 || "";
+el("textModel").value = args.textModel || "gemini-3.8-flash"; el("ttsModel").value = args.ttsModel || "gemini-3.8-flash-tts";
+el("episode").value = args.episode || "episode"; el("partMin").value = "1.5";
+el("fixSpeed").checked = true; el("targetWpm").value = target; el("trimPauses").checked = true; el("maxPause").value = "0.8";
+el("cleanEdges").checked = true; el("autoAudio").checked = true; el("alwaysAudio").checked = true; el("fullStory").checked = true;
+
+const fileFor = (name) => (/^short/i.test(name) ? name.toLowerCase() : name) + ".wav";
+const report = { target: Number(target), parts: [], failed: [] };
+
+async function job(label, file) {
+  const text = fs.readFileSync(file, "utf8");
+  console.log(`\n=== ${label}: ${file}`);
+  el("src").value = text; el("kind").value = "auto";
+  await api.run(true);
+  for (let round = 1; round <= 3; round++) {
+    const pending = api.check("", el("out").value).pending;
+    if (!pending.length) break;
+    console.log(`styles not ready for ${pending.join(", ")}; retry ${round}`);
+    await api.retryStyles();
+  }
+  const names = api.check("", el("out").value).parts.map(p => p.name);
+  for (let round = 1; round <= 3; round++) {
+    const missing = names.filter(n => !api.audio[n] || api.audioFail[n]);
+    if (!missing.length) break;
+    console.log(`audio missing for ${missing.join(", ")}; retry ${round}`);
+    await api.makeAudio(missing, true);
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const n of names) {
+    const a = api.audio[n];
+    if (!a || api.audioFail[n]) { report.failed.push(fileFor(n)); continue; }
+    const dest = path.join(outDir, fileFor(n));
+    fs.writeFileSync(dest, Buffer.from(await a.blob.arrayBuffer()));
+    report.parts.push({ file: fileFor(n), seconds: Number(a.seconds.toFixed(1)), words: a.words,
+      wpm: a.info?.wpmAfter ? Math.round(a.info.wpmAfter) : null, regenerated: !!a.regenerated });
+    console.log(`wrote ${dest} (${a.seconds.toFixed(1)} s)`);
+  }
+}
+
+try {
+  if (args.long) await job("long", args.long);
+  if (args.shorts) await job("shorts", args.shorts);
+} catch (e) {
+  console.error("job failed:", e?.message || e);
+  report.error = String(e?.message || e);
+}
+const longSecs = report.parts.filter(p => !/^short/.test(p.file)).reduce((s, p) => s + p.seconds, 0);
+report.longSeconds = Number(longSecs.toFixed(1));
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, "voice-report.json"), JSON.stringify(report, null, 2));
+console.log(`\nlong video: ${Math.floor(longSecs / 60)}:${String(Math.round(longSecs % 60)).padStart(2, "0")}; files: ${report.parts.length}; failed: ${report.failed.join(", ") || "none"}`);
+process.exit(report.failed.length || report.error ? 1 : 0);

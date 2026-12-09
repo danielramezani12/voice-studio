@@ -10,6 +10,7 @@ node tests/harness_long.mjs index.html tests/fixtures/long_episode.txt   # the m
 node tests/harness_quota.mjs index.html tests/fixtures/long_episode.txt  # go on with Gemini: backup text and TTS models, wait for the quota reset, never offline
 node tests/harness_github.mjs index.html tests/fixtures/long_episode.txt  # section G: fake GitHub API (list, load, one commit, Short check)
 node tests/harness_names.mjs index.html                                         # file names (long-N, next free short-N, long2-N) and the history
+node headless/run.mjs --long tests/fixtures/long_episode.txt --out /tmp/vs-headless --episode northwind --fake   # headless run (GitHub Action), fake Gemini: writes 1.wav ... and voice-report.json
 node tests/harness_audio.mjs index.html                                         # pause shortening, speed (time-stretch to 150 wpm), style palette; no GitHub code left
 ```
 
