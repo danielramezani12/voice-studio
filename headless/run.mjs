@@ -19,7 +19,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 const here = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = args.html || path.join(here, "..", "index.html");
 const outDir = args.out || "voice";
-const target = String(args.target || 175);
+const target = String(args.target || 170);
 const FAKE = !!args.fake;
 const ONLY_MISSING = !!args["only-missing"];
 // length of an existing 16-bit PCM wav (the files this script writes), for the report

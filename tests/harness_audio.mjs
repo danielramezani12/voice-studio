@@ -94,7 +94,7 @@ process.exitCode = fails ? 1 : 0;
   console.log((err ? "FAIL " : "ok   ") + "page starts with a saved script" + (err ? ": " + err.message : ""));
   console.log((/steady pace, quietly tense/.test(el2("out").value) ? "ok   " : "FAIL ") + "saved old style upgraded on start");
   if (err || !/steady pace, quietly tense/.test(el2("out").value)) process.exitCode = 1;
-  // old default targets (150 or 165 saved by earlier versions) move to 175 once (2026-12-10)
+  // old default targets (150, 165 or 175 saved by earlier versions) move to 170 once (2026-12-10)
   const tw = Number(el2("targetWpm").value);
-  console.log((tw === 175 ? "ok   " : "FAIL ") + `default speed target 175 wpm (saved old default moved to 175; got ${tw})`); if (tw !== 175) process.exitCode = 1;
+  console.log((tw === 170 ? "ok   " : "FAIL ") + `default speed target 170 wpm (saved old default moved to 175; got ${tw})`); if (tw !== 170) process.exitCode = 1;
 }
