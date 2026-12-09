@@ -21,6 +21,14 @@ const htmlPath = args.html || path.join(here, "..", "index.html");
 const outDir = args.out || "voice";
 const target = String(args.target || 175);
 const FAKE = !!args.fake;
+const ONLY_MISSING = !!args["only-missing"];
+// length of an existing 16-bit PCM wav (the files this script writes), for the report
+function secondsOf(file) {
+  const b = fs.readFileSync(file);
+  const rate = b.readUInt32LE(24), channels = b.readUInt16LE(22) || 1;
+  let o = 12; while (o + 8 <= b.length) { const id = b.toString("ascii", o, o + 4), size = b.readUInt32LE(o + 4); if (id === "data") return { seconds: Number((size / (rate * 2 * channels)).toFixed(1)) }; o += 8 + size + (size & 1); }
+  return { seconds: 0 };
+}
 const key = process.env.GEMINI_API_KEY || (FAKE ? "FAKE" : "");
 if (!key) { console.error("GEMINI_API_KEY is not set"); process.exit(2); }
 if (!args.long && !args.shorts) { console.error("give --long and/or --shorts"); process.exit(2); }
@@ -96,6 +104,9 @@ async function job(label, file) {
   const text = fs.readFileSync(file, "utf8");
   console.log(`\n=== ${label}: ${file}`);
   el("src").value = text; el("kind").value = "auto";
+  // --only-missing: make styles for every part (same split as before), but audio only for the files
+  // that are not in --out yet, so a second run spends no quota on parts that already exist.
+  el("autoAudio").checked = !ONLY_MISSING;
   await api.run(true);
   for (let round = 1; round <= 3; round++) {
     const pending = api.check("", el("out").value).pending;
@@ -104,15 +115,24 @@ async function job(label, file) {
     await api.retryStyles();
   }
   const names = api.check("", el("out").value).parts.map(p => p.name);
+  const exists = (n) => fs.existsSync(path.join(outDir, fileFor(n)));
+  if (ONLY_MISSING) {
+    const todo = names.filter(n => !exists(n));
+    console.log(`only missing: ${todo.join(", ") || "none"} (kept: ${names.filter(exists).join(", ") || "none"})`);
+    if (todo.length) await api.makeAudio(todo, true);
+  }
   for (let round = 1; round <= 3; round++) {
     const missing = names.filter(n => !api.audio[n] || api.audioFail[n]);
     if (!missing.length) break;
-    console.log(`audio missing for ${missing.join(", ")}; retry ${round}`);
+    if (ONLY_MISSING && missing.every(exists)) break;
+    console.log(`audio missing for ${missing.join(", ")}; retry ${round}; last message: ${el("audioStatus").textContent.replace(/\n/g, " | ").slice(0, 300)}`);
+    await new Promise(r => setTimeout(r, FAKE ? 0 : 30000 * round));
     await api.makeAudio(missing, true);
   }
   fs.mkdirSync(outDir, { recursive: true });
   for (const n of names) {
     const a = api.audio[n];
+    if (ONLY_MISSING && !a && exists(n)) { report.parts.push({ file: fileFor(n), kept: true, ...secondsOf(path.join(outDir, fileFor(n))) }); continue; }
     if (!a || api.audioFail[n]) { report.failed.push(fileFor(n)); continue; }
     const dest = path.join(outDir, fileFor(n));
     fs.writeFileSync(dest, Buffer.from(await a.blob.arrayBuffer()));
