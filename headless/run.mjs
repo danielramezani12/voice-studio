@@ -93,6 +93,9 @@ const api = ctx.__api;
 // One voice model for the whole episode: never fall back to another TTS model when the chosen one is out of
 // quota (a different model sounds different); wait for the quota reset instead. Text models may still fall back.
 vm.runInContext(`{ const orig = altModels; altModels = async (main, kind) => kind === "tts" ? [] : orig(main, kind); }`, ctx);
+// In CI there is no point sleeping until the daily reset (up to a day; the job times out first and the log says nothing):
+// when every model's daily quota is full, stop at once with the clear "daily quota full, opens again at ..." error.
+vm.runInContext(`waitForReset = async (ui, kind = "tts") => { throw dailyError(kind === "tts" ? $("ttsModel").value.trim() : "متنی (style)", apiKeys().length, ""); };`, ctx);
 if (args["list-models"]) {
   const all = await vm.runInContext("listModels()", ctx);
   console.log("TTS models on this key:", all.filter(m => /tts/i.test(m)).join(", ") || "none");
