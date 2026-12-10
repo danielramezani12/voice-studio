@@ -136,7 +136,9 @@ function saveReady() {
 async function fillBytes() {
   for (const n of Object.keys(api.audio)) { const a = api.audio[n]; if (a && !a.bytes && a.blob) a.bytes = Buffer.from(await a.blob.arrayBuffer()); }
 }
-const checkpoint = async () => { await fillBytes(); saveReady(); writeReport(); };
+// The styled script (Gemini tags per part) goes next to the wavs, so a part can be remade by hand with the same tags.
+const saveScript = () => { const t = el("out").value || ""; if (t.trim()) { fs.mkdirSync(outDir, { recursive: true }); fs.writeFileSync(path.join(outDir, "voice_script.txt"), t); } };
+const checkpoint = async () => { await fillBytes(); saveReady(); saveScript(); writeReport(); };
 let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => {
   if (stopping) return; stopping = true;
