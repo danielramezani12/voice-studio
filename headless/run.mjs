@@ -90,6 +90,14 @@ const ctx = {
 vm.createContext(ctx);
 vm.runInContext(code + "\n;globalThis.__api = { run, retryStyles, makeAudio, check, wordsIn, audio, audioFail };", ctx);
 const api = ctx.__api;
+// One voice model for the whole episode: never fall back to another TTS model when the chosen one is out of
+// quota (a different model sounds different); wait for the quota reset instead. Text models may still fall back.
+vm.runInContext(`{ const orig = altModels; altModels = async (main, kind) => kind === "tts" ? [] : orig(main, kind); }`, ctx);
+if (args["list-models"]) {
+  const all = await vm.runInContext("listModels()", ctx);
+  console.log("TTS models on this key:", all.filter(m => /tts/i.test(m)).join(", ") || "none");
+  process.exit(0);
+}
 
 el("key").value = key; el("key2").value = process.env.GEMINI_API_KEY_2 || "";
 el("textModel").value = args.textModel || "gemini-3.8-flash"; el("ttsModel").value = args.ttsModel || "gemini-3.8-flash-tts";
