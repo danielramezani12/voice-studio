@@ -96,20 +96,54 @@ vm.runInContext(`{ const orig = altModels; altModels = async (main, kind) => kin
 // In CI there is no point sleeping until the daily reset (up to a day; the job times out first and the log says nothing):
 // when every model's daily quota is full, stop at once with the clear "daily quota full, opens again at ..." error.
 vm.runInContext(`waitForReset = async (ui, kind = "tts") => { throw dailyError(kind === "tts" ? $("ttsModel").value.trim() : "متنی (style)", apiKeys().length, ""); };`, ctx);
+el("key").value = key; el("key2").value = process.env.GEMINI_API_KEY_2 || "";
+el("textModel").value = args.textModel || "gemini-3.8-flash"; el("ttsModel").value = args.ttsModel || "gemini-3.8-flash-tts";
 if (args["list-models"]) {
   const all = await vm.runInContext("listModels()", ctx);
   console.log("TTS models on this key:", all.filter(m => /tts/i.test(m)).join(", ") || "none");
   process.exit(0);
 }
 
-el("key").value = key; el("key2").value = process.env.GEMINI_API_KEY_2 || "";
-el("textModel").value = args.textModel || "gemini-3.8-flash"; el("ttsModel").value = args.ttsModel || "gemini-3.8-flash-tts";
 el("episode").value = args.episode || "episode"; el("partMin").value = "1.5";
 el("fixSpeed").checked = true; el("targetWpm").value = target; el("trimPauses").checked = true; el("maxPause").value = "0.8";
 el("cleanEdges").checked = true; el("autoAudio").checked = true; el("alwaysAudio").checked = true; el("fullStory").checked = true;
 
 const fileFor = (name) => (/^short/i.test(name) ? name.toLowerCase() : name) + ".wav";
 const report = { target: Number(target), parts: [], failed: [] };
+function writeReport() {
+  const longSecs = report.parts.filter(p => !/^short/.test(p.file)).reduce((s, p) => s + (p.seconds || 0), 0);
+  report.longSeconds = Number(longSecs.toFixed(1));
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, "voice-report.json"), JSON.stringify(report, null, 2));
+  return longSecs;
+}
+const written = new Map();   // part name -> the audio object written to disk (a remade part is written again)
+// Write every part whose audio is ready and not written yet (called after each step, and on SIGINT/SIGTERM).
+function saveReady() {
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const n of Object.keys(api.audio)) {
+    const a = api.audio[n];
+    if (!a || api.audioFail[n] || written.get(n) === a || !a.bytes) continue;
+    fs.writeFileSync(path.join(outDir, fileFor(n)), a.bytes);
+    written.set(n, a);
+    report.parts = report.parts.filter(p => p.file !== fileFor(n));
+    report.parts.push({ file: fileFor(n), seconds: Number(a.seconds.toFixed(1)), words: a.words,
+      wpm: a.info?.wpmAfter ? Math.round(a.info.wpmAfter) : null, regenerated: !!a.regenerated });
+    console.log(`wrote ${path.join(outDir, fileFor(n))} (${a.seconds.toFixed(1)} s)`);
+  }
+}
+// The blob is read asynchronously; keep its bytes ready so a signal handler can write them synchronously.
+async function fillBytes() {
+  for (const n of Object.keys(api.audio)) { const a = api.audio[n]; if (a && !a.bytes && a.blob) a.bytes = Buffer.from(await a.blob.arrayBuffer()); }
+}
+const checkpoint = async () => { await fillBytes(); saveReady(); writeReport(); };
+let stopping = false;
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => {
+  if (stopping) return; stopping = true;
+  console.log(`\n${sig}: saving the parts that are ready`);
+  try { saveReady(); report.error = report.error || `stopped (${sig})`; writeReport(); } catch (e) { console.error(e); }
+  process.exit(1);
+});
 
 async function job(label, file) {
   const text = fs.readFileSync(file, "utf8");
@@ -119,11 +153,13 @@ async function job(label, file) {
   // that are not in --out yet, so a second run spends no quota on parts that already exist.
   el("autoAudio").checked = !ONLY_MISSING;
   await api.run(true);
+  await checkpoint();
   for (let round = 1; round <= 3; round++) {
     const pending = api.check("", el("out").value).pending;
     if (!pending.length) break;
     console.log(`styles not ready for ${pending.join(", ")}; retry ${round}`);
     await api.retryStyles();
+    await checkpoint();
   }
   const names = api.check("", el("out").value).parts.map(p => p.name);
   const exists = (n) => fs.existsSync(path.join(outDir, fileFor(n)));
@@ -131,6 +167,7 @@ async function job(label, file) {
     const todo = names.filter(n => !exists(n));
     console.log(`only missing: ${todo.join(", ") || "none"} (kept: ${names.filter(exists).join(", ") || "none"})`);
     if (todo.length) await api.makeAudio(todo, true);
+    await checkpoint();
   }
   for (let round = 1; round <= 3; round++) {
     const missing = names.filter(n => !api.audio[n] || api.audioFail[n]);
@@ -139,17 +176,14 @@ async function job(label, file) {
     console.log(`audio missing for ${missing.join(", ")}; retry ${round}; last message: ${el("audioStatus").textContent.replace(/\n/g, " | ").slice(0, 300)}`);
     await new Promise(r => setTimeout(r, FAKE ? 0 : 30000 * round));
     await api.makeAudio(missing, true);
+    await checkpoint();
   }
-  fs.mkdirSync(outDir, { recursive: true });
+  await fillBytes(); saveReady();
   for (const n of names) {
+    if (written.has(n)) continue;
     const a = api.audio[n];
     if (ONLY_MISSING && !a && exists(n)) { report.parts.push({ file: fileFor(n), kept: true, ...secondsOf(path.join(outDir, fileFor(n))) }); continue; }
-    if (!a || api.audioFail[n]) { report.failed.push(fileFor(n)); continue; }
-    const dest = path.join(outDir, fileFor(n));
-    fs.writeFileSync(dest, Buffer.from(await a.blob.arrayBuffer()));
-    report.parts.push({ file: fileFor(n), seconds: Number(a.seconds.toFixed(1)), words: a.words,
-      wpm: a.info?.wpmAfter ? Math.round(a.info.wpmAfter) : null, regenerated: !!a.regenerated });
-    console.log(`wrote ${dest} (${a.seconds.toFixed(1)} s)`);
+    report.failed.push(fileFor(n));
   }
 }
 
@@ -160,9 +194,6 @@ try {
   console.error("job failed:", e?.message || e);
   report.error = String(e?.message || e);
 }
-const longSecs = report.parts.filter(p => !/^short/.test(p.file)).reduce((s, p) => s + p.seconds, 0);
-report.longSeconds = Number(longSecs.toFixed(1));
-fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(path.join(outDir, "voice-report.json"), JSON.stringify(report, null, 2));
+const longSecs = writeReport();
 console.log(`\nlong video: ${Math.floor(longSecs / 60)}:${String(Math.round(longSecs % 60)).padStart(2, "0")}; files: ${report.parts.length}; failed: ${report.failed.join(", ") || "none"}`);
 process.exit(report.failed.length || report.error ? 1 : 0);
