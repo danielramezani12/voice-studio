@@ -172,9 +172,9 @@ async function job(label, file) {
     await checkpoint();
   }
   for (let round = 1; round <= 3; round++) {
-    const missing = names.filter(n => !api.audio[n] || api.audioFail[n]);
+    // --only-missing: a part whose file is already in --out is never remade (it may be the take the producer heard)
+    const missing = names.filter(n => (!api.audio[n] || api.audioFail[n]) && !(ONLY_MISSING && exists(n) && !written.has(n)));
     if (!missing.length) break;
-    if (ONLY_MISSING && missing.every(exists)) break;
     console.log(`audio missing for ${missing.join(", ")}; retry ${round}; last message: ${el("audioStatus").textContent.replace(/\n/g, " | ").slice(0, 300)}`);
     await new Promise(r => setTimeout(r, FAKE ? 0 : 30000 * round));
     await api.makeAudio(missing, true);
