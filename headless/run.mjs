@@ -2,7 +2,7 @@
 // speed adjustment and checks, driven from Node. Used by the Blast Radius GitHub Action (voice.yml).
 //
 //   GEMINI_API_KEY=... node headless/run.mjs --long script.md [--shorts shorts.md] --out voice/ \
-//       --episode 05-slug [--target 175] [--fake]
+//       --episode 05-slug [--target 170] [--style "overall style line"] [--detailed] [--fake]
 //
 // Writes 1.wav, 2.wav ... for the long video and short1.wav ... for the Shorts into --out, and a
 // voice-report.json next to them. Exit code 1 when any part could not be made.
@@ -107,9 +107,12 @@ if (args["list-models"]) {
 el("episode").value = args.episode || "episode"; el("partMin").value = "1.5";
 el("fixSpeed").checked = true; el("targetWpm").value = target; el("trimPauses").checked = true; el("maxPause").value = "0.8";
 el("cleanEdges").checked = true; el("autoAudio").checked = true; el("alwaysAudio").checked = true; el("fullStory").checked = true;
+// Simple mode is the channel default (one overall style per part, no text model); --detailed brings back a style per block.
+// --style sets the episode's overall style line (3 to 8 English words).
+el("simpleStyle").checked = !args.detailed; el("simpleStyleText").value = typeof args.style === "string" ? args.style : "";
 
 const fileFor = (name) => (/^short/i.test(name) ? name.toLowerCase() : name) + ".wav";
-const report = { target: Number(target), parts: [], failed: [] };
+const report = { target: Number(target), mode: args.detailed ? "detailed" : "simple", style: args.detailed ? null : (typeof args.style === "string" && args.style.trim()) || "default", parts: [], failed: [] };
 function writeReport() {
   const longSecs = report.parts.filter(p => !/^short/.test(p.file)).reduce((s, p) => s + (p.seconds || 0), 0);
   report.longSeconds = Number(longSecs.toFixed(1));

@@ -163,6 +163,9 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
       </label>
     </div>
     <label class="check" for="fullStory"><input type="checkbox" id="fullStory" checked> به آخر هر Short جمله <span class="ltr">"The full story is on the channel."</span> اضافه شود (اگر نداشته باشد)</label>
+    <label class="check" for="simpleStyle"><input type="checkbox" id="simpleStyle" checked> حالت ساده (پیش فرض کانال): هر بخش فقط یک لحن کلی دارد و مدل متنی لازم نیست؛ صدا طبیعی تر است و کلمات دقیقا همان متن می ماند</label>
+    <div class="row"><label for="simpleStyleText">لحن کلی این قسمت (انگلیسی، ۳ تا ۸ کلمه؛ خالی یعنی لحن پیش فرض)
+      <input type="text" id="simpleStyleText" class="ltr" spellcheck="false" placeholder="engaged documentary narrator, steady pace, natural and serious"></label></div>
     <label class="check" for="autoAudio"><input type="checkbox" id="autoAudio" checked> بعد از آماده شدن styleها، صدای همه بخش ها هم خودکار ساخته و در پوشه ذخیره شود (کل کار با یک دکمه)</label>
       <label class="check" for="alwaysAudio"><input type="checkbox" id="alwaysAudio" checked> اگر سقف روزانه پر شد، کار با Gemini ادامه پیدا کند (هرگز بدون اینترنت): style با مدل متنی دیگر Gemini، صدا با مدل صدای دیگر (همان Enceladus)، و اگر همه پر بودند، صبر تا باز شدن سقف و ادامه خودکار</label>
     <div class="row">
@@ -242,7 +245,7 @@ table.sum tfoot td { font-weight: 700; border-bottom: 0; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const VOICE = "Enceladus";
-const APP_VERSION = "2026-12-10i";   // bump on every release; "Prepare" reloads when a newer one is online
+const APP_VERSION = "2026-12-10j";   // bump on every release; "Prepare" reloads when a newer one is online
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const DEFAULTS = { ttsModel: "gemini-3.8-flash-tts", textModel: "gemini-3.8-flash" };
 const SHORT_MAX = 59;
@@ -262,6 +265,8 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem("br-vs:" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("br-vs:" + k, JSON.stringify(v)); } catch {} },
 };
+{ const v = store.get("simpleStyle", null); if (v !== null) $("simpleStyle").checked = !!v; $("simpleStyle").onchange = () => store.set("simpleStyle", $("simpleStyle").checked);
+  $("simpleStyleText").value = store.get("simpleStyleText", ""); $("simpleStyleText").onchange = () => store.set("simpleStyleText", $("simpleStyleText").value.trim()); }
 for (const id of ["ttsModel", "textModel"]) { $(id).value = store.get(id, DEFAULTS[id]); $(id).onchange = () => { store.set(id, $(id).value.trim() || DEFAULTS[id]); showModels(); }; }
 $("key").value = store.get("key", "");
 $("key2").value = store.get("key2", "");
@@ -720,6 +725,21 @@ function paletteFor(hint) {
   if (/warm|explain|direct|friend|listener|question|inviting|short/.test(h)) return STYLE_PALETTE[3];
   return STYLE_PALETTE[0];
 }
+/* Simple mode (channel default from 2026-12-10): one overall style per part, no text model.
+   The producer heard this as more natural than a style per block, and no text model means no busy
+   server and no changed words. The words stay exactly as in the script. */
+const SIMPLE_STYLE_DEFAULT = "engaged documentary narrator, steady pace, natural and serious";
+function simpleStyleValue() { return ($("simpleStyleText").value || "").trim() || SIMPLE_STYLE_DEFAULT; }
+function simpleStyles(skeleton, style) {
+  const out = [];
+  for (const partText of skeleton.replace(/\r\n?/g, "\n").split(/^(?====)/m)) {
+    const lines = partText.split("\n"), head = lines[0];
+    if (!head.startsWith("===")) continue;
+    const text = lines.slice(1).map(l => l.trim()).filter(l => l && !l.startsWith("//")).join(" ").replace(/\[[^\]]*\]/g, " ").replace(/\s{2,}/g, " ").trim();
+    if (text) out.push(`${head}\n# style: ${style}\n${text}`);
+  }
+  return out.join("\n\n");
+}
 function offlineStyles(skeleton) {
   const out = [];
   for (const partText of skeleton.split(/^(?====)/m)) {
@@ -848,13 +868,14 @@ function check(skeleton, text) {
   for (const p of parts) {
     const isShort = /^short/i.test(p.name), maxB = isShort ? 3 : 5;
     const sts = p.blocks.map(b => b.style).filter(st => STYLE_PALETTE.includes(st));
+    if (p.blocks.length === 1) continue;   // simple mode: one overall style per part is intended
     if (!isShort && !p.pending && p.blocks.length && new Set(sts).size < 3) warns.push(`[${p.name}] فقط ${new Set(sts).size} style مختلف دارد؛ برای بالا و پایین رفتن انرژی، حداقل ۳ style از فهرست لازم است.`);
     if (sts.some((st, k) => k && LIVELY.includes(st) === LIVELY.includes(sts[k - 1]))) warns.push(`[${p.name}] دو بلوک پشت سر هم هر دو پرانرژی تر یا هر دو آرام تر هستند؛ انرژی باید یکی در میان بالا و پایین برود.`);
     if (p.blocks.length > maxB) warns.push(`[${p.name}] ${p.blocks.length} بلوک دارد. بیشتر از ${maxB} بلوک باعث می شود لحن مدام عوض شود و صدا غیرطبیعی شود.`);
     const pauses = (p.blocks.map(b => b.text.join(" ")).join(" ").match(/<(short|long) pause>/g) || []).length;
     if (pauses > 2) warns.push(`[${p.name}] ${pauses} تگ مکث دارد. مکث زیاد ریتم را بریده بریده می کند؛ بگذارید علامت گذاری ریتم را بسازد.`);
   }
-  const offPalette = [...new Set(parts.flatMap(p => p.blocks.map(b => b.style)).filter(s => s && !STYLE_PALETTE.includes(s)))];
+  const offPalette = [...new Set(parts.filter(p => p.blocks.length > 1).flatMap(p => p.blocks.map(b => b.style)).filter(s => s && !STYLE_PALETTE.includes(s)))];
   if (offPalette.length) warns.push(`styleهای خارج از فهرست ثابت (${offPalette.length} مورد) لحن را ناهماهنگ می کنند: ${offPalette.slice(0, 4).join(" | ")}`);
   const short = parts.filter(p => /^short/i.test(p.name)).map(p => [p.name, wordsIn(p.blocks.map(b => b.text.join(" ")).join(" ")) / wpmEst(p.name) * 60]);
   for (const [nm, s] of short) if (s > SHORT_MAX - 4) warns.push(`[${nm}] حدود ${s.toFixed(0)} ثانیه تخمین زده می شود؛ Short باید زیر ${SHORT_MAX} ثانیه بماند.`);
@@ -999,7 +1020,10 @@ async function run(useGemini) {
     const t0 = Date.now();
     const oldNote = s.oldStyle ? `\nاسکریپت دارای تگ یا style تشخیص داده شد: ${s.removed.length} خط دستورالعمل یا توضیح حذف شد (گفته نمی شود)، styleها به فهرست ثابت تبدیل شدند و براکت های مربعی پاک شدند.` : "";
     resetParts();
-    if (useGemini) {
+    const simple = !!$("simpleStyle").checked;
+    if (simple) {
+      chunks = splitParts(simpleStyles(s.skeleton, simpleStyleValue()));
+    } else if (useGemini) {
       chunks = new Map(names.map(n => [n, pendingChunk(skMap.get(n), "در صف")]));
       $("out").value = assemble(names, chunks);
       if ($("autoAudio").checked) { feed = makeFeed(names.length); audioJob = makeAudio(null, false, feed); }
@@ -1010,12 +1034,13 @@ async function run(useGemini) {
     $("out").value = assemble(names, chunks); store.set("out", $("out").value);
     const r = check(s.skeleton, $("out").value); renderChecks(r);
     const kindLabel = s.kind === "shorts" ? `Shorts (${fa(names.length)} فایل)` : `ویدیوی بلند (${fa(names.length)} بخش)`;
-    if (useGemini) status("convStatus", r.errors.length || failed.length ? "warn" : "ok", styleSummary(names, failed, t0, kindLabel) + (r.errors.length ? "\nچند مورد در بخش ۲ باید درست شود." : "") + oldNote);
+    if (simple) status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${kindLabel} (حالت ساده: یک لحن برای هر بخش، بدون مدل متنی).`) + oldNote);
+    else if (useGemini) status("convStatus", r.errors.length || failed.length ? "warn" : "ok", styleSummary(names, failed, t0, kindLabel) + (r.errors.length ? "\nچند مورد در بخش ۲ باید درست شود." : "") + oldNote);
     else status("convStatus", r.errors.length ? "warn" : "ok", (r.errors.length ? "آماده شد ولی چند مورد باید درست شود (بخش ۲)." : `آماده شد: ${kindLabel} (بدون اینترنت).`) + oldNote);
     if (!audioJob) renderPartRows(r.parts);
     $("btnRetry").hidden = !failed.length;
     histUpdate({ out: $("out").value, state: failed.length ? `style: ${fa(names.length - failed.length)} از ${fa(names.length)} بخش آماده شد` : "style همه بخش ها آماده شد" });
-    auto = !useGemini && $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
+    auto = (simple || !useGemini) && $("autoAudio").checked && !r.errors.length && r.parts.some(p => !p.pending);
   } catch (e) {
     status("convStatus", "err", e instanceof UserError ? e.message : "خطا: " + (e.message || e));
     if (e.retry) $("btnRetry").hidden = false;
